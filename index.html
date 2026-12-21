@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Appli Rappel</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📌</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="verrou" class="verrou">
+  <form id="f-verrou">
+    <h1>Appli Rappel</h1>
+    <p>Tape la phrase secrète choisie sur le téléphone (Réglages › Version PC).</p>
+    <input id="phrase" type="password" autocomplete="off" placeholder="Phrase secrète" required>
+    <label class="case"><input id="souvenir" type="checkbox"> Se souvenir sur ce PC</label>
+    <button type="submit">Ouvrir</button>
+    <p id="verrou-msg" class="msg"></p>
+  </form>
+</div>
+
+<div id="appli" class="appli" hidden>
+  <header>
+    <button id="menu" class="icone" aria-label="Rubriques">☰</button>
+    <h1>Appli Rappel</h1>
+    <input id="cherche" type="search" placeholder="Chercher : passeport, ciseaux, IBAN…">
+    <span id="etat" class="etat"></span>
+    <button id="actualiser" class="icone" title="Actualiser" aria-label="Actualiser">⟳</button>
+    <button id="fermer" class="icone" title="Verrouiller" aria-label="Verrouiller">🔒</button>
+  </header>
+  <nav id="rubriques"></nav>
+  <main id="liste"></main>
+  <section id="detail"></section>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
