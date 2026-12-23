@@ -131,7 +131,9 @@ const nouvelleFiche = (tiroirCode, parent = '') => {
   return n;
 };
 // Couleurs froides, claires et lumineuses : les mêmes, dans le même ordre, que sur le téléphone (ui/Theme.kt).
-const FROIDES = ['#60A5FA', '#A78BFA', '#2DD4BF', '#4ADE80', '#22D3EE', '#818CF8', '#34D399', '#C084FC'];
+const FROIDES = ['#3B82F6', '#8B78F6', '#14B8A6', '#4AC86E', '#06BEE1', '#6366F1', '#10B981', '#A855F7'];
+// Blocs du menu : version 2 choisie par Rachid (mêmes valeurs que Perso.lot12), même si le téléphone n'est pas encore à jour.
+const DOUCES = { 'GR:enfants': '#8B78F6', 'GR:demarches': '#14B8A6', 'GR:argent': '#3B82F6', 'GR:maison': '#4AC86E', 'GR:sante': '#06BEE1', 'GR:yvesrocher': '#E16EC8' };
 const couleurGroupe = i => FROIDES[i % FROIDES.length];
 const nomGroupe = v => { const n = (v || '').trim().split(' (')[0]; return n ? n[0].toUpperCase() + n.slice(1) : 'Autres'; };
 function ranger(liste, champ, premiers = []) {
@@ -180,7 +182,7 @@ function rubriques() {
   vider();
   for (const b of tous.filter(x => x.boutons.length)) {
     const titre = `<span>${esc(b.icone)}</span><span class="nom">${esc(b.nom)}</span>`;
-    html += `<section class="menu" style="--c:${esc(b.couleur)}">${b.groupe ? `<div class="bande">${titre}</div>` : `<button class="bande" data-code="${esc(b.code)}">${titre}<span class="n">Ouvrir ›</span></button>`}
+    html += `<section class="menu" style="--c:${esc(DOUCES[b.code] || b.couleur)}">${b.groupe ? `<div class="bande">${titre}</div>` : `<button class="bande" data-code="${esc(b.code)}">${titre}<span class="n">Ouvrir ›</span></button>`}
       <div class="dedans">${b.boutons.map(bouton).join('')}</div></section>`;
   }
   $('rubriques').innerHTML = html;
