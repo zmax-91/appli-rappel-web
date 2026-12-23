@@ -70,8 +70,24 @@ const meta = () => els.get('m:tiroirs');
 const tiroir = code => {
   const t = meta()?.tiroirs.find(x => x.code === code);
   // Humeur et école de 1 à 5 : retirées, même si le téléphone n'est pas encore à jour.
-  return t ? (code === 'PORTRAIT' ? { ...t, champs: t.champs.filter(x => !['humeur', 'ecole'].includes(x.cle)) } : t) : tiroirVide(code);
+  if (t && code === 'DOSSIER' && !t.champs.some(x => x.cle === 'moyen')) {      // téléphone pas encore à jour
+    const i = t.champs.findIndex(x => x.cle === 'relance') + 1;
+    return { ...t, nom: nomMenu(t), champs: [...t.champs.slice(0, i), { cle: 'moyen', libelle: 'Relancer par', type: 'TEXTE', onglet: 'Suivi' }, ...t.champs.slice(i)] };
+  }
+  return t ? (code === 'PORTRAIT' ? { ...t, champs: t.champs.filter(x => !['humeur', 'ecole'].includes(x.cle)) } : { ...t, nom: nomMenu(t) }) : tiroirVide(code);
 };
+// Noms et couleurs choisis, partagés avec le téléphone (data/Choix.kt) : le plus récent l'emporte.
+const CHOIX = 'm:reglages';
+const choix = cle => els.get(CHOIX)?.valeurs?.[cle]?.v || '';
+const teinteOk = v => /^#[0-9a-f]{6}$/i.test(v || '') ? v : '';
+const couleurChoisie = cle => teinteOk(choix(cle));
+const nomMenu = b => choix('n:' + b.code) || b.nom;
+async function poserChoix(l) {           // { cle: valeur } ; valeur vide = réglage d'origine
+  if (!Object.keys(l).length) return;
+  const avant = els.get(CHOIX) || { t: 'meta', u: 'reglages' }, valeurs = { ...avant.valeurs };
+  for (const [k, v] of Object.entries(l)) valeurs[k] = { v, q: Date.now() };
+  await sauver([[CHOIX, { ...avant, valeurs }]]);
+}
 const tiroirVide = code => ({ code, nom: code, icone: '📄', couleur: '#60A5FA', champs: [], libelleContenu: 'Notes' });
 const fiches = () => [...els.entries()].filter(([k]) => k.startsWith('f:')).map(([, o]) => o);
 const lireDate = v => { if (/^\d{8}$/.test((v || '').trim())) v = masque(v); const m = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/.exec(v || '') || /(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); if (!m) return 0; return m[1].length === 4 ? +(m[1] + m[2] + m[3]) : +(m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0')); };
@@ -94,6 +110,7 @@ const frDate = (d = new Date()) => `${String(d.getDate()).padStart(2, '0')}/${St
 const parDateEchange = (a, b) => (lireDate(b.champs?.date) - lireDate(a.champs?.date)) || String(b.champs?.heure || '').localeCompare(String(a.champs?.heure || '')) || (b.creeLe - a.creeLe);
 const enfants = u => fiches().filter(f => f.parent === u).sort((a, b) => a.tiroir === 'ECHANGE' && b.tiroir === 'ECHANGE' ? parDateEchange(a, b) : (a.ordre - b.ordre) || (b.creeLe - a.creeLe));
 const OPTIONS = { 'DOSSIER.statut': ['En cours', 'En attente', 'Terminé'], 'DOSSIER.type': ['Abonnement', 'Assurance', 'Garage', 'Réclamation', 'Administration', 'Autre'], 'ECHANGE.nature': ['Appel', 'Mail', 'Courrier', 'Rendez-vous', 'SMS'] };
+const MOYENS = ['Mail', 'Téléphone', 'Courrier'];
 const PIECES = { Abonnement: ['RIB', "Pièce d'identité", 'Justificatif de domicile'], Assurance: ["Pièce d'identité", "Relevé d'information", 'RIB', 'Constat ou déclaration', 'Photos', 'Factures'], Garage: ['Carte grise', 'Devis', 'Facture', 'Photos'], 'Réclamation': ['Contrat ou facture', 'Preuves (photos, captures)', 'Courrier de réclamation'], Administration: ["Pièce d'identité", 'Justificatif de domicile', "Avis d'imposition", 'Livret de famille'] };
 const pieces = t => (t || '').split('\n').filter(l => l.trim()).map(l => { const x = l.trim(), ok = x.startsWith('☑'); let nom = x.replace(/^[☑☐]\s*/, ''); const d = /\((\d{2}\/\d{2}\/\d{4})\)$/.exec(nom); nom = nom.replace(/\s*\(\d{2}\/\d{2}\/\d{4}\)$/, ''); return { nom, ok, date: d ? d[1] : '' }; });
 const ecrirePieces = l => l.map(p => p.ok ? `☑ ${p.nom}${p.date ? ` (${p.date})` : ''}` : `☐ ${p.nom}`).join('\n');
@@ -135,6 +152,7 @@ const FROIDES = ['#3B82F6', '#8B78F6', '#14B8A6', '#4AC86E', '#06BEE1', '#6366F1
 // Blocs du menu : version 2 choisie par Rachid (mêmes valeurs que Perso.lot12), même si le téléphone n'est pas encore à jour.
 const DOUCES = { 'GR:enfants': '#8B78F6', 'GR:demarches': '#14B8A6', 'GR:argent': '#3B82F6', 'GR:maison': '#4AC86E', 'GR:sante': '#06BEE1', 'GR:yvesrocher': '#E16EC8' };
 const couleurGroupe = i => FROIDES[i % FROIDES.length];
+const teinteGroupe = (t, nom, i) => couleurChoisie(`g:${t.code}/${nom}`) || couleurGroupe(i);
 const nomGroupe = v => { const n = (v || '').trim().split(' (')[0]; return n ? n[0].toUpperCase() + n.slice(1) : 'Autres'; };
 function ranger(liste, champ, premiers = []) {
   const g = new Map();
@@ -152,7 +170,7 @@ const nbNotes = f => { const n = enfants(f.u).filter(e => e.tiroir === 'PORTRAIT
 function resume(f, t) {
   const c = f.champs || {}, nom = nomLigne(f, t);
   if (t.code === 'ECHANGE') return [c.interlocuteur, c.duree, (f.contenu || '').split('\n').find(l => l.trim())].filter(Boolean).join(' · ');
-  if (t.code === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape].filter(Boolean).join(' · ');
+  if (t.code === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape, c.relance && `relancer ${c.moyen ? 'par ' + c.moyen.toLowerCase() + ' ' : ''}le ${afficheDate(c.relance)}`].filter(Boolean).join(' · ');
   const parts = t.champs.filter(x => x.cle !== t.champCopie && x.cle !== t.champGroupe && x.cle !== t.champLigne && c[x.cle])
     .slice(0, 3).map(x => valeur(x, c[x.cle]));
   if (nom !== f.titre && f.titre) parts.unshift(f.titre);
@@ -166,15 +184,17 @@ function resume(f, t) {
 function blocs() {
   const m = meta();
   if (!m) return [{ code: 'JOURNAL', nom: 'Journal du jour', icone: '📅', boutons: [] }];
-  if (m.blocs) return m.blocs;
+  if (m.blocs) return m.blocs.map(b => ({ ...b, nom: nomMenu(b), boutons: b.boutons.map(x => ({ ...x, nom: nomMenu(x) })) }));
   // Téléphone pas encore à jour : tous les boutons à la suite.
   return m.accueil.map(a => ({ ...a, boutons: [], icone: { JOURNAL: '📅', APPELS: '📞', BILAN: '📊' }[a.code] || tiroir(a.code).icone }));
 }
 
 function rubriques() {
-  const actif = c => vue.type === 'journal' ? c === 'JOURNAL' : vue.type === 'bilan' ? c === 'BILAN' : vue.code === c;
+  const m = meta()?.blocs, actif = c => vue.type === 'journal' ? c === 'JOURNAL' : vue.type === 'bilan' ? c === 'BILAN' : vue.code === c;
   const nb = c => ['JOURNAL', 'APPELS', 'BILAN'].includes(c) ? '' : fiches().filter(f => f.tiroir === c && !f.parent && !archivee(f) && !(c === 'TACHE' && f.champs?.fait)).length || '';
-  const bouton = a => `<button data-code="${esc(a.code)}" class="${actif(a.code) ? 'actif' : ''}"><span>${esc(a.icone)}</span><span class="nom">${esc(a.nom)}</span><span class="n">${nb(a.code)}</span></button>`;
+  const crayon = a => `<button class="crayon" data-menu="${esc(a.code)}" title="Nom et couleur" aria-label="Nom et couleur de ${esc(a.nom)}">✎</button>`;
+  const bouton = a => { const c = couleurChoisie('c:' + a.code);
+    return `<div class="entree"><button data-code="${esc(a.code)}" class="${actif(a.code) ? 'actif' : ''} ${c ? 'teintee' : ''}" ${c ? `style="--c:${c}"` : ''}><span>${esc(a.icone)}</span><span class="nom">${esc(a.nom)}</span><span class="n">${nb(a.code)}</span></button>${m ? crayon(a) : ''}</div>`; };
   let html = '', seuls = [];
   const vider = () => { if (seuls.length) html += `<div class="seuls">${seuls.join('')}</div>`; seuls = []; };
   const tous = blocs();
@@ -182,7 +202,7 @@ function rubriques() {
   vider();
   for (const b of tous.filter(x => x.boutons.length)) {
     const titre = `<span>${esc(b.icone)}</span><span class="nom">${esc(b.nom)}</span>`;
-    html += `<section class="menu" style="--c:${esc(DOUCES[b.code] || b.couleur)}">${b.groupe ? `<div class="bande">${titre}</div>` : `<button class="bande" data-code="${esc(b.code)}">${titre}<span class="n">Ouvrir ›</span></button>`}
+    html += `<section class="menu" style="--c:${esc(couleurChoisie('c:' + b.code) || DOUCES[b.code] || b.couleur)}"><div class="bande">${b.groupe ? titre : `<button class="tete" data-code="${esc(b.code)}">${titre}<span class="n">Ouvrir ›</span></button>`}${crayon(b)}</div>
       <div class="dedans">${b.boutons.map(bouton).join('')}</div></section>`;
   }
   $('rubriques').innerHTML = html;
@@ -201,7 +221,8 @@ function ligneHtml(f, t, sur = '') {
   const c = f.champs || {}, nom = nomLigne(f, t), val = t.champCopie ? c[t.champCopie] : '', ouvert = deplies.has(f.u);
   const seconde = sur || (val && val !== nom ? val : resume(f, t));
   const coche = t.code === 'TACHE' ? `<input type="checkbox" class="coche" data-cocher="${esc(f.u)}" ${c.fait ? 'checked' : ''} ${recue(f) ? 'disabled' : ''} aria-label="Fait : ${esc(nom)}">` : '';
-  return `<div class="carte ${choisie === f.u ? 'actif' : ''}"><div class="ligne ${t.code === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
+  const teinte = teinteOk(c.teinte);
+  return `<div class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${t.code === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
     <button class="fleche" data-deplier="${esc(f.u)}" aria-expanded="${ouvert}" aria-label="${ouvert ? 'Replier' : 'Déplier'} ${esc(nom)}">${ouvert ? '⌄' : '›'}</button>${coche}${t.code === 'ENFANT' ? avatar(f) : ''}
     <div class="txt"><div class="t">${esc(nom)}</div>${seconde ? `<div class="det">${esc(seconde)}</div>` : ''}</div>${pastille(f)}
     ${val ? `<button class="copie" data-copie="${esc(val)}" title="Copier" aria-label="Copier ${esc(nom)}">⧉</button>` : ''}</div>${ouvert ? details(f, t) : ''}</div>`;
@@ -214,7 +235,7 @@ function blocGroupe(t, nom, cle, couleur, l, contenu, sous = false) {
   const ferme = replies(t.code).includes(cle);
   return `<section class="groupe ${sous ? 'sous' : ''}" style="--c:${couleur}"><div class="bande">
     <button class="tete" data-groupe="${esc(cle)}" aria-expanded="${!ferme}"><span class="f">${ferme ? '›' : '⌄'}</span><span class="nom">${esc(nom)}</span><span class="n">${l.length}</span></button>
-    ${nom === 'Autres' ? '' : `<button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.split('/')[0] : '')}" title="Renommer le groupe" aria-label="Renommer ${esc(nom)}">✎</button>`}</div>
+    <button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom et couleur du groupe" aria-label="Nom et couleur de ${esc(nom)}">✎</button></div>
     ${ferme ? '' : `<div class="dedans">${contenu()}</div>`}</section>`;
 }
 // Groupes repliés : retenus sur ce PC ; au départ, tout est replié dans les longues listes (comme sur le téléphone).
@@ -232,7 +253,7 @@ function afficherListe() {
     return;
   }
   if (q) {
-    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
+    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== 'teinte' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
     const r = fiches().filter(f => texte(f).includes(q)).sort(tri).slice(0, 200);
     $('liste').innerHTML = `<div class="titre-liste"><h2>${r.length} résultat${r.length > 1 ? 's' : ''}</h2></div>` +
       (r.map(f => { const t = tiroir(f.tiroir); return ligneHtml(f, t, t.icone + ' ' + t.nom + (archivee(f) ? ' · archivée' : '')); }).join('') || '<p class="vide">Rien trouvé.</p>');
@@ -261,9 +282,9 @@ function afficherListe() {
   else {
     const groupes = t.champGroupe ? ranger(liste, t.champGroupe, t.groupesEnPremier) : [];
     if (!groupes.length || (groupes.length === 1 && groupes[0][0] === 'Autres')) html += liste.map(f => ligneHtml(f, t)).join('');
-    else html += groupes.map(([nom, l], i) => blocGroupe(t, nom, nom, couleurGroupe(i), l, () => !t.champSousGroupe ? l.map(f => ligneHtml(f, t)).join('')
+    else html += groupes.map(([nom, l], i) => blocGroupe(t, nom, nom, teinteGroupe(t, nom, i), l, () => !t.champSousGroupe ? l.map(f => ligneHtml(f, t)).join('')
       : ranger(l, t.champSousGroupe).map(([s, ls]) => s === 'Autres' ? ls.map(f => ligneHtml(f, t)).join('')
-        : blocGroupe(t, s, nom + '/' + s, couleurGroupe(i), ls, () => ls.map(f => ligneHtml(f, t)).join(''), true)).join(''))).join('');
+        : blocGroupe(t, s, nom + '/' + s, couleurChoisie(`g:${t.code}/${nom}/${s}`) || teinteGroupe(t, nom, i), ls, () => ls.map(f => ligneHtml(f, t)).join(''), true)).join(''))).join('');
   }
   $('liste').innerHTML = html;
 }
@@ -367,19 +388,66 @@ function afficherDetail() {
   d.innerHTML = html + '</div>';
 }
 
+// ---------- Couleurs et dates : morceaux de formulaire ----------
+// Mêmes teintes que sur le téléphone (ui/Palette.kt), toujours posées en transparence.
+const PALETTE = [['#3B82F6', 'Bleu'], ['#0EA5E9', 'Bleu ciel'], ['#06BEE1', 'Cyan'], ['#14B8A6', 'Turquoise'], ['#10B981', 'Émeraude'], ['#4AC86E', 'Vert'], ['#84CC16', 'Vert tendre'],
+  ['#6366F1', 'Indigo'], ['#8B78F6', 'Lavande'], ['#A855F7', 'Violet'], ['#E16EC8', 'Rose mauve'], ['#F472B6', 'Rose'], ['#64748B', 'Gris bleu']];
+function palette(v) {
+  const actuelle = teinteOk(v).toUpperCase(), libre = actuelle && !PALETTE.some(([c]) => c === actuelle);
+  const un = (c, nom, coche) => `<label class="teinte" style="--c:${c}" title="${nom}"><input type="radio" name="teinte" value="${c}" ${coche ? 'checked' : ''} aria-label="${nom}"></label>`;
+  return `<div class="palette" role="radiogroup" aria-label="Couleur"><label class="origine"><input type="radio" name="teinte" value="" ${actuelle ? '' : 'checked'}>D'origine</label>
+    ${PALETTE.map(([c, nom]) => un(c, nom, c === actuelle)).join('')}${un(libre ? actuelle : '#5AA9E6', 'Autre couleur', libre).replace('class="teinte"', `class="teinte libre" ${libre ? '' : 'hidden'}`)}
+    <label class="autre">Autre… <input type="color" data-autre value="${libre ? actuelle.toLowerCase() : '#5aa9e6'}"></label></div>`;
+}
+const teinteLue = form => form.querySelector('input[name=teinte]:checked')?.value || '';
+const champDate = (id, v) => `<span class="avec-date"><input id="${id}" value="${v}" data-date placeholder="jj/mm/aaaa" inputmode="numeric" maxlength="10">
+  <button type="button" class="second" data-auj title="Mettre la date d'aujourd'hui">Auj.</button><button type="button" class="second" data-calendrier title="Choisir dans le calendrier" aria-label="Choisir dans le calendrier">📅</button><input type="date" class="cache-date" tabindex="-1" aria-hidden="true"></span>`;
+// Petite fenêtre « Nom et couleur » d'un menu, d'un sous-menu ou d'un groupe.
+function fenetreReglage(titre, nom, couleur, valider) {
+  const d = $('reglage');
+  d.innerHTML = `<form class="form" id="f-reglage"><h2>${esc(titre)}</h2>${nom === null ? '' : `<label class="large">Nom<input id="r-nom" value="${esc(nom)}" required></label>`}
+    <div class="large">${palette(couleur)}</div><div class="boutons"><button type="submit">Enregistrer</button><button type="button" class="second" id="r-annuler">Annuler</button></div></form>`;
+  d.valider = valider; d.showModal();
+}
+function reglerMenu(code) {
+  const b = blocs().flatMap(x => [x, ...x.boutons]).find(x => x.code === code), avant = couleurChoisie('c:' + code);
+  fenetreReglage(b.icone + ' Nom et couleur', b.nom, avant, async (nom, c) => {
+    await poserChoix({ ...(nom && nom !== b.nom ? { ['n:' + code]: nom } : {}), ...(c !== avant ? { ['c:' + code]: c } : {}) });
+    rubriques(); if (vue.type !== 'journal') afficherSans();
+  });
+}
+function reglerGroupe({ renommer: ancien, champ, dans }) {
+  const t = tiroir(vue.code), debut = `g:${t.code}/${dans ? dans + '/' : ''}`, avant = couleurChoisie(debut + ancien);
+  fenetreReglage(`Groupe « ${ancien} »`, ancien === 'Autres' ? null : ancien, avant, async (nom, c) => {
+    const neuf = nom ? nomGroupe(nom) : ancien, l = {};
+    if (neuf !== ancien) {               // toutes ses fiches (archives comprises) reçoivent le nouveau nom ; la couleur suit
+      const fs = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === ancien && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
+      await sauver(fs.map(f => ['f:' + f.u, { ...f, champs: { ...f.champs, [champ]: nom }, modifieLe: Date.now() }]));
+      for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === debut + ancien || k.startsWith(debut + ancien + '/'))) { l[debut + neuf + k.slice((debut + ancien).length)] = x.v; l[k] = ''; }
+      const m = memoire('replies', {}), cle = n => (dans ? dans + '/' : '') + n;
+      if (m[t.code]) { m[t.code] = m[t.code].map(x => x === cle(ancien) ? cle(neuf) : x); retenir('replies', m); }
+    }
+    if (c !== avant) l[debut + neuf] = c;
+    await poserChoix(l); afficherSans();
+  });
+}
+
 function formulaire(f, t) {
   const c = f.champs || {};
   const champ = x => {
     const v = esc(valeur(x, c[x.cle] || '')), id = 'c-' + x.cle;
     const opts = OPTIONS[t.code + '.' + x.cle] || (x.cle === t.champGroupe || x.cle === t.champSousGroupe ? [...new Set(fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[x.cle] || '').trim()).filter(Boolean))].sort() : null);
     const input = x.type === 'LONG' ? `<textarea id="${id}" style="min-height:90px">${v}</textarea>`
-      : `<input id="${id}" value="${v}" ${opts ? `list="l-${x.cle}"` : ''} ${x.type === 'DATE' ? 'data-date placeholder="jj/mm/aaaa" inputmode="numeric" maxlength="10"' : ''} ${x.type === 'NOMBRE' ? 'inputmode="decimal"' : ''}>` +
+      : x.type === 'DATE' ? champDate(id, v)
+      : t.code === 'DOSSIER' && x.cle === 'moyen' ? `<select id="${id}">${['', ...MOYENS, ...(c.moyen && !MOYENS.includes(c.moyen) ? [c.moyen] : [])].map(o => `<option ${o === (c.moyen || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+      : `<input id="${id}" value="${v}" ${opts ? `list="l-${x.cle}"` : ''} ${x.type === 'NOMBRE' ? 'inputmode="decimal"' : ''}>` +
         (opts ? `<datalist id="l-${x.cle}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '');
     return `<label class="${x.type === 'LONG' ? 'large' : ''}">${esc(x.libelle)}${input}</label>`;
   };
   return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(t.nom)}</h2>
     <label class="large">Titre${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
     ${t.champs.map(champ).join('')}
+    <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
     <label class="large">${esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
     <p class="note-info large">Astuce : une ligne « a | b | c » s'affiche en tableau.</p>
     <div class="boutons collant"><button type="submit">Enregistrer</button><button type="button" class="second" id="annuler">Annuler</button></div></form>`;
@@ -397,7 +465,7 @@ function afficherJournal() {
   boutons.forEach(b => groupes.set(b.groupe || 'Autres', [...(groupes.get(b.groupe || 'Autres') || []), b]));
   $('liste').innerHTML = `<div class="titre-liste"><h2>📅 Journal</h2></div>
     <div class="jour-nav"><button class="second" id="j-avant" aria-label="Jour précédent">‹</button>
-    <input type="date" id="j-date" value="${jour}"><button class="second" id="j-apres" aria-label="Jour suivant">›</button></div>
+    <input type="date" id="j-date" value="${jour}"><button class="second" id="j-apres" aria-label="Jour suivant">›</button><button class="second" id="j-auj">Aujourd'hui</button></div>
     <p class="note-info">Clic : ajoute le mot dans la note. Clic droit : le met dans le titre de l'agenda.</p>
     ${[...groupes].map(([g, bs]) => `<div class="note-info">${esc(g)}</div><div class="pilules">${bs.map(b =>
       `<button class="pilule ${titres.includes(b.libelle) ? 'on' : ''}" data-mot="${esc(b.libelle)}">${esc(b.libelle)}</button>`).join('')}</div>`).join('')}
@@ -439,9 +507,14 @@ document.addEventListener('click', async e => {
     m[vue.code] = l.includes(g) ? l.filter(x => x !== g) : [...l, g]; retenir('replies', m); return afficherListe();
   }
   if (b.dataset.renommer) {
-    const { renommer: ancien, champ, dans } = b.dataset;
-    b.closest('.bande').innerHTML = `<form class="f-groupe" data-ancien="${esc(ancien)}" data-champ="${esc(champ)}" data-dans="${esc(dans)}"><input value="${esc(ancien)}" aria-label="Nom du groupe" required><button type="submit">OK</button></form>`;
-    const i = $('liste').querySelector('.f-groupe input'); i.focus(); i.select(); return;
+    return reglerGroupe(b.dataset);
+  }
+  if (b.dataset.menu) return reglerMenu(b.dataset.menu);
+  if (b.dataset.auj !== undefined) { b.closest('.avec-date').querySelector('[data-date]').value = frDate(); modifie = true; return; }
+  if (b.dataset.calendrier !== undefined) {
+    const s = b.closest('.avec-date'), cal = s.querySelector('.cache-date'), n = String(lireDate(s.querySelector('[data-date]').value));
+    cal.value = n.length === 8 ? `${n.slice(0, 4)}-${n.slice(4, 6)}-${n.slice(6)}` : aujourdhui();
+    try { cal.showPicker(); } catch { cal.focus(); } return;
   }
   if (b.dataset.filtre !== undefined) { filtre = b.dataset.filtre; return afficherListe(); }
   if (b.dataset.archives) { archives = b.dataset.archives === '1'; return afficherListe(); }
@@ -503,6 +576,8 @@ document.addEventListener('click', async e => {
     case 'recap': return copier(recap(f)).then(() => toast('Récapitulatif copié'));
     case 'j-avant': return peutQuitter() && decalerJour(-1);
     case 'j-apres': return peutQuitter() && decalerJour(1);
+    case 'j-auj': if (peutQuitter()) { jour = aujourdhui(); afficherJournal(); } return;
+    case 'r-annuler': return $('reglage').close();
     case 'j-enregistrer': {
       const j = els.get('j:' + jour) || { t: 'jour', u: jour, date: jour, libelles: '', note: '' };
       await sauver([['j:' + jour, { ...j, note: $('j-note').value }]]); modifie = false; toast('Journée enregistrée'); return;
@@ -529,19 +604,15 @@ let nouvelle = null;
 document.addEventListener('submit', async e => {
   e.preventDefault();
   if (e.target.id === 'f-verrou') return deverrouiller();
-  if (e.target.classList.contains('f-groupe')) {        // renommer un groupe : toutes ses fiches (archives comprises) reçoivent le nouveau nom
-    const { ancien, champ, dans } = e.target.dataset, neuf = e.target.querySelector('input').value.trim(), t = tiroir(vue.code);
-    if (!neuf || neuf === ancien) return afficherListe();
-    const l = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === ancien && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
-    await sauver(l.map(f => ['f:' + f.u, { ...f, champs: { ...f.champs, [champ]: neuf }, modifieLe: Date.now() }]));
-    const m = memoire('replies', {}), cle = n => (dans ? dans + '/' : '') + n;
-    if (m[t.code]) { m[t.code] = m[t.code].map(x => x === cle(ancien) ? cle(nomGroupe(neuf)) : x); retenir('replies', m); }
-    toast('Groupe renommé'); return afficherListe();
+  if (e.target.id === 'f-reglage') {
+    const nom = $('r-nom')?.value.trim() || '', c = teinteLue(e.target);
+    await $('reglage').valider(nom, c); $('reglage').close(); return toast('Enregistré : le téléphone le reprend à sa prochaine synchro');
   }
   if (e.target.id !== 'f-fiche') return;
   const base = nouvelle || els.get('f:' + choisie);
   const t = tiroir(base.tiroir), champs = { ...(base.champs || {}) };
   t.champs.forEach(x => { const brut = $('c-' + x.cle).value.trim(), v = x.type === 'DATE' ? afficheDate(brut) : brut; if (v) champs[x.cle] = v; else delete champs[x.cle]; });
+  const teinte = teinteLue(e.target); if (teinte) champs.teinte = teinte; else delete champs.teinte;
   if (base.tiroir === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
   let titre = $('c--titre').value.trim();
   if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
@@ -551,6 +622,7 @@ document.addEventListener('submit', async e => {
 });
 
 document.addEventListener('change', e => {
+  if (e.target.classList.contains('cache-date') && e.target.value) { e.target.closest('.avec-date').querySelector('[data-date]').value = afficheDate(e.target.value); modifie = true; return; }
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
   if (e.target.id === 'j-date' && e.target.value) {
     if (!peutQuitter()) { e.target.value = jour; return; }
@@ -566,6 +638,10 @@ document.addEventListener('change', e => {
   }
 });
 document.addEventListener('input', e => {
+  if (e.target.dataset.autre !== undefined) {      // couleur libre : elle devient une pastille cochée
+    const l = e.target.closest('.palette').querySelector('.libre'), r = l.querySelector('input');
+    l.hidden = false; l.style.setProperty('--c', e.target.value); r.value = e.target.value.toUpperCase(); r.checked = true;
+  }
   if (e.target.closest('#f-fiche') || e.target.id === 'j-note') modifie = true;
   if (e.target.dataset.date !== undefined && !(e.inputType || '').startsWith('delete') && e.target.selectionEnd === e.target.value.length) e.target.value = masque(e.target.value);
 });
