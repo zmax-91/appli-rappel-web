@@ -88,6 +88,13 @@ async function poserChoix(l) {           // { cle: valeur } ; valeur vide = rég
   for (const [k, v] of Object.entries(l)) valeurs[k] = { v, q: Date.now() };
   await sauver([[CHOIX, { ...avant, valeurs }]]);
 }
+// Espace du magasin (bloc Yves Rocher) : mêmes champs et mêmes écrans que le perso (data/Tiroirs.kt).
+const MAGASIN = 'Yves Rocher';
+const modele = code => ({ YR_DOSSIER: 'DOSSIER', YR_TACHE: 'TACHE', YR_APPELS: 'APPELS' }[code] || code);
+const duMagasin = code => modele(code) !== code;
+const nomEspace = t => t.nom + (duMagasin(t.code) ? ' · ' + MAGASIN : '');
+const jumelle = code => blocs().some(b => b.boutons.some(x => x.code === 'YR_DOSSIER') || b.code === 'YR_DOSSIER')
+  ? { DOSSIER: 'YR_DOSSIER', TACHE: 'YR_TACHE', YR_DOSSIER: 'DOSSIER', YR_TACHE: 'TACHE' }[code] : null;
 const tiroirVide = code => ({ code, nom: code, icone: '📄', couleur: '#60A5FA', champs: [], libelleContenu: 'Notes' });
 const fiches = () => [...els.entries()].filter(([k]) => k.startsWith('f:')).map(([, o]) => o);
 const lireDate = v => { if (/^\d{8}$/.test((v || '').trim())) v = masque(v); const m = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/.exec(v || '') || /(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); if (!m) return 0; return m[1].length === 4 ? +(m[1] + m[2] + m[3]) : +(m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0')); };
@@ -144,7 +151,7 @@ function courrier(type, d) {
 const nouvelleFiche = (tiroirCode, parent = '') => {
   const n = { t: 'fiche', u: crypto.randomUUID().replaceAll('-', ''), tiroir: tiroirCode, titre: '', contenu: '', champs: {}, parent, epingle: false, ordre: 0, creeLe: Date.now(), modifieLe: Date.now() };
   if (tiroirCode === 'ECHANGE') n.champs = { nature: 'Appel', date: frDate(), numero: String(enfants(parent).filter(e => e.tiroir === 'ECHANGE' && (e.champs?.nature || '') === 'Appel').length + 1) };
-  if (tiroirCode === 'DOSSIER') n.champs = { statut: 'En cours', ouvert: frDate() };
+  if (modele(tiroirCode) === 'DOSSIER') n.champs = { statut: 'En cours', ouvert: frDate() };
   return n;
 };
 // Couleurs froides, claires et lumineuses : les mêmes, dans le même ordre, que sur le téléphone (ui/Theme.kt).
@@ -170,7 +177,7 @@ const nbNotes = f => { const n = enfants(f.u).filter(e => e.tiroir === 'PORTRAIT
 function resume(f, t) {
   const c = f.champs || {}, nom = nomLigne(f, t);
   if (t.code === 'ECHANGE') return [c.interlocuteur, c.duree, (f.contenu || '').split('\n').find(l => l.trim())].filter(Boolean).join(' · ');
-  if (t.code === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape, c.relance && `relancer ${c.moyen ? 'par ' + c.moyen.toLowerCase() + ' ' : ''}le ${afficheDate(c.relance)}`].filter(Boolean).join(' · ');
+  if (modele(t.code) === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape, c.relance && `relancer ${c.moyen ? 'par ' + c.moyen.toLowerCase() + ' ' : ''}le ${afficheDate(c.relance)}`].filter(Boolean).join(' · ');
   const parts = t.champs.filter(x => x.cle !== t.champCopie && x.cle !== t.champGroupe && x.cle !== t.champLigne && c[x.cle])
     .slice(0, 3).map(x => valeur(x, c[x.cle]));
   if (nom !== f.titre && f.titre) parts.unshift(f.titre);
@@ -191,7 +198,7 @@ function blocs() {
 
 function rubriques() {
   const m = meta()?.blocs, actif = c => vue.type === 'journal' ? c === 'JOURNAL' : vue.type === 'bilan' ? c === 'BILAN' : vue.code === c;
-  const nb = c => ['JOURNAL', 'APPELS', 'BILAN'].includes(c) ? '' : fiches().filter(f => f.tiroir === c && !f.parent && !archivee(f) && !(c === 'TACHE' && f.champs?.fait)).length || '';
+  const nb = c => ['JOURNAL', 'APPELS', 'BILAN'].includes(modele(c)) ? '' : fiches().filter(f => f.tiroir === c && !f.parent && !archivee(f) && !(modele(c) === 'TACHE' && f.champs?.fait)).length || '';
   const crayon = a => `<button class="crayon" data-menu="${esc(a.code)}" title="Nom et couleur" aria-label="Nom et couleur de ${esc(a.nom)}">✎</button>`;
   const bouton = a => { const c = couleurChoisie('c:' + a.code);
     return `<div class="entree"><button data-code="${esc(a.code)}" class="${actif(a.code) ? 'actif' : ''} ${c ? 'teintee' : ''}" ${c ? `style="--c:${c}"` : ''}><span>${esc(a.icone)}</span><span class="nom">${esc(a.nom)}</span><span class="n">${nb(a.code)}</span></button>${m ? crayon(a) : ''}</div>`; };
@@ -220,9 +227,9 @@ function details(f, t) {
 function ligneHtml(f, t, sur = '') {
   const c = f.champs || {}, nom = nomLigne(f, t), val = t.champCopie ? c[t.champCopie] : '', ouvert = deplies.has(f.u);
   const seconde = sur || (val && val !== nom ? val : resume(f, t));
-  const coche = t.code === 'TACHE' ? `<input type="checkbox" class="coche" data-cocher="${esc(f.u)}" ${c.fait ? 'checked' : ''} ${recue(f) ? 'disabled' : ''} aria-label="Fait : ${esc(nom)}">` : '';
+  const coche = modele(t.code) === 'TACHE' ? `<input type="checkbox" class="coche" data-cocher="${esc(f.u)}" ${c.fait ? 'checked' : ''} ${recue(f) ? 'disabled' : ''} aria-label="Fait : ${esc(nom)}">` : '';
   const teinte = teinteOk(c.teinte);
-  return `<div class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${t.code === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
+  return `<div class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${modele(t.code) === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
     <button class="fleche" data-deplier="${esc(f.u)}" aria-expanded="${ouvert}" aria-label="${ouvert ? 'Replier' : 'Déplier'} ${esc(nom)}">${ouvert ? '⌄' : '›'}</button>${coche}${t.code === 'ENFANT' ? avatar(f) : ''}
     <div class="txt"><div class="t">${esc(nom)}</div>${seconde ? `<div class="det">${esc(seconde)}</div>` : ''}</div>${pastille(f)}
     ${val ? `<button class="copie" data-copie="${esc(val)}" title="Copier" aria-label="Copier ${esc(nom)}">⧉</button>` : ''}</div>${ouvert ? details(f, t) : ''}</div>`;
@@ -256,18 +263,19 @@ function afficherListe() {
     const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== 'teinte' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
     const r = fiches().filter(f => texte(f).includes(q)).sort(tri).slice(0, 200);
     $('liste').innerHTML = `<div class="titre-liste"><h2>${r.length} résultat${r.length > 1 ? 's' : ''}</h2></div>` +
-      (r.map(f => { const t = tiroir(f.tiroir); return ligneHtml(f, t, t.icone + ' ' + t.nom + (archivee(f) ? ' · archivée' : '')); }).join('') || '<p class="vide">Rien trouvé.</p>');
+      (r.map(f => { const t = tiroir(f.tiroir); return ligneHtml(f, t, t.icone + ' ' + nomEspace(t) + (archivee(f) ? ' · archivée' : '')); }).join('') || '<p class="vide">Rien trouvé.</p>');
     return;
   }
   if (vue.type === 'journal') { afficherJournal(); return; }
   if (vue.type === 'bilan') { afficherBilan(); return; }
-  if (vue.code === 'APPELS') {
-    const te = tiroir('ECHANGE'), l = fiches().filter(f => f.tiroir === 'ECHANGE' && (f.champs?.nature || '').toLowerCase() === 'appel').sort(parDateEchange);
-    $('liste').innerHTML = `<div class="titre-liste"><h2>📞 Carnet d'appels</h2></div><p class="note-info">${l.length} appel(s) noté(s) dans tes dossiers.</p>` +
+  if (modele(vue.code) === 'APPELS') {
+    const mag = duMagasin(vue.code), ici = f => { const p = els.get('f:' + f.parent); return p ? duMagasin(p.tiroir) === mag : !mag; };
+    const te = tiroir('ECHANGE'), l = fiches().filter(f => f.tiroir === 'ECHANGE' && ici(f) && (f.champs?.nature || '').toLowerCase() === 'appel').sort(parDateEchange);
+    $('liste').innerHTML = `<div class="titre-liste"><h2>📞 ${esc(nomMenu({ code: vue.code, nom: "Carnet d'appels" }))}${mag ? ' · ' + MAGASIN : ''}</h2></div><p class="note-info">${l.length} appel(s) noté(s) dans ${mag ? 'les dossiers ' + MAGASIN : 'tes dossiers'}.</p>` +
       (l.map(f => ligneHtml(f, te, els.get('f:' + f.parent)?.titre || '')).join('') || '<p class="vide">Aucun appel noté pour l\'instant.</p>');
     return;
   }
-  const t = tiroir(vue.code), tache = t.code === 'TACHE';
+  const t = tiroir(vue.code), tache = modele(t.code) === 'TACHE';
   const brutes = fiches().filter(f => f.tiroir === t.code && !f.parent);
   if (filtre && filtre !== 'moi' && !brutes.some(f => auteur(f) === filtre)) filtre = '';
   const toutes = brutes.filter(garder).sort(tache
@@ -275,7 +283,7 @@ function afficherListe() {
     : tri);
   const rangee = f => tache ? !!f.champs?.fait : archivee(f);
   const liste = toutes.filter(f => rangee(f) === archives), nArch = toutes.filter(rangee).length;
-  let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(t.nom)}</h2><button id="nouvelle">+ Ajouter</button></div>` +
+  let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(nomEspace(t))}</h2><button id="nouvelle">+ Ajouter</button></div>` +
     ongletsArchives(toutes.length - nArch, nArch, tache ? ['À faire', 'Faites'] : undefined) + filtreAuteur(brutes);
   if (t.code === 'ECOLE' && !archives) html += calendrierEcole(liste);
   if (!liste.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
@@ -319,10 +327,10 @@ function afficherBilan() {
   const court = d => d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
   const jours = [...els].filter(([k]) => k.startsWith('j:')).map(([, o]) => o).filter(j => dans(lireDate(j.date), 0, 6) && (j.libelles || j.note)).sort((a, b) => a.date < b.date ? -1 : 1);
   const toutes = fiches();
-  const faites = toutes.filter(f => f.tiroir === 'TACHE' && dans(lireDate(f.champs?.fait), 0, 6));
-  const ajoutees = toutes.filter(f => f.tiroir !== 'TACHE' && dans(num(new Date(f.creeLe)), 0, 6)).sort((a, b) => b.creeLe - a.creeLe);
+  const faites = toutes.filter(f => modele(f.tiroir) === 'TACHE' && dans(lireDate(f.champs?.fait), 0, 6));
+  const ajoutees = toutes.filter(f => modele(f.tiroir) !== 'TACHE' && dans(num(new Date(f.creeLe)), 0, 6)).sort((a, b) => b.creeLe - a.creeLe);
   const cle = f => { const c = tiroir(f.tiroir).champDate; return c ? lireDate(f.champs?.[c]) : 0; };
-  const prochaine = toutes.filter(f => !archivee(f) && !(f.tiroir === 'TACHE' && f.champs?.fait) && dans(cle(f), 7, 13)).sort((a, b) => cle(a) - cle(b));
+  const prochaine = toutes.filter(f => !archivee(f) && !(modele(f.tiroir) === 'TACHE' && f.champs?.fait) && dans(cle(f), 7, 13)).sort((a, b) => cle(a) - cle(b));
   const lignes = l => l.map(f => ligneHtml(f, tiroir(f.tiroir))).join('') || '<p class="note-info">Rien.</p>';
   const bloc = (i, nom, n, html) => `<section class="groupe" style="--c:${couleurGroupe(i)}"><div class="bande"><span class="tete"><span class="nom">${nom}</span><span class="n">${n}</span></span></div><div class="dedans">${html}</div></section>`;
   $('liste').innerHTML = `<div class="titre-liste"><h2>📊 Bilan de la semaine</h2></div>
@@ -358,23 +366,23 @@ function afficherDetail() {
   const ongs = [...new Set(t.champs.filter(x => c[x.cle]).map(x => x.onglet))];
   if (f.contenu?.trim() && !ongs.includes(notes)) ongs.push(notes);
   if (!ongs.includes(onglet)) onglet = ongs[0];
-  const filles = meta().tiroirs.filter(x => x.enfantDe === t.code);
+  const filles = meta().tiroirs.filter(x => x.enfantDe === modele(t.code));
   const parent = f.parent && els.get('f:' + f.parent);
   let html = `<div class="fiche">${parent ? `<a href="#" data-u="${esc(parent.u)}" class="retour-parent">‹ ${esc(parent.titre)}</a>` : ''}
     <h2>${t.code === 'ENFANT' ? avatar(f, 'grand') : esc(t.icone)} ${esc(f.titre || 'Sans titre')}${archivee(f) ? ` <span class="note-info">archivée le ${esc(c.archive)}</span>` : ''}</h2>
     <div class="actions">${filles.map(te => `<button data-enfant="${esc(te.code)}">+ ${filles.length > 1 ? esc(te.nom) : 'Ajouter'}</button>`).join('')}${recue(f) ? '' : `<button id="modifier" class="${filles.length ? 'second' : ''}">Modifier</button>`}
     ${t.code === 'ENFANT' && !recue(f) ? `<label class="bouton second">${c.avatar ? 'Changer la photo' : 'Ajouter sa photo'}<input type="file" id="photo" accept="image/*" hidden></label>` : ''}
-    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${t.code === 'TACHE' || recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}<button class="second" id="tout-copier">Tout copier</button>
+    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${modele(t.code) === 'TACHE' || recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}${!recue(f) && jumelle(t.code) ? `<button class="second" id="deplacer">${duMagasin(t.code) ? 'Remettre dans le perso' : 'Déplacer vers ' + MAGASIN}</button>` : ''}<button class="second" id="tout-copier">Tout copier</button>
     ${matchMedia('(max-width:1000px)').matches ? '<button class="second" id="retour">‹ Retour</button>' : ''}${recue(f) ? '' : '<button class="danger" id="supprimer">Supprimer</button>'}</div>
     ${recue(f) ? `<p class="note-info">👤 Créée par ${esc(auteur(f))} le ${frDate(new Date(f.creeLe))}. Seule cette personne peut la modifier.</p>` : partagee(f) ? `<p class="note-info">👤 Créée par moi le ${frDate(new Date(f.creeLe))}. Partagée en famille.</p>` : ''}`;
   if (ongs.length > 1) html += `<div class="onglets">${ongs.map(o => `<button data-onglet="${esc(o)}" class="${o === onglet ? 'actif' : ''}">${esc(o)}</button>`).join('')}</div>`;
-  if (t.code === 'DOSSIER' && onglet === ongs[0]) html += `<div class="boutons"><button class="second" id="recap">Récapitulatif</button>
+  if (modele(t.code) === 'DOSSIER' && onglet === ongs[0]) html += `<div class="boutons"><button class="second" id="recap">Récapitulatif</button>
     <select id="courrier" aria-label="Préparer un courrier"><option value="">Préparer un courrier…</option>${['Réclamation', 'Résiliation', 'Mise en demeure', 'Relance'].map(x => `<option>${x}</option>`).join('')}</select></div>`;
-  if (t.code === 'DOSSIER' && onglet === 'Pièces') {
+  if (modele(t.code) === 'DOSSIER' && onglet === 'Pièces') {
     const l = pieces(c.pieces);
     html += `<p class="note-info">${l.filter(p => p.ok).length} / ${l.length} fournie(s)</p>` + l.map((p, i) => `<label class="piece"><input type="checkbox" data-piece="${i}" ${recue(f) ? 'disabled' : ''} ${p.ok ? 'checked' : ''}> <span class="${p.ok ? 'barre' : ''}">${esc(p.nom)}</span> ${p.date ? `<span class="note-info">envoyée le ${esc(p.date)}</span>` : ''}</label>`).join('');
   }
-  html += t.champs.filter(x => c[x.cle] && x.onglet === onglet && !(t.code === 'DOSSIER' && x.cle === 'pieces')).map(x =>
+  html += t.champs.filter(x => c[x.cle] && x.onglet === onglet && !(modele(t.code) === 'DOSSIER' && x.cle === 'pieces')).map(x =>
     `<div class="champ"><span class="l">${esc(x.libelle)}</span><span class="v">${esc(valeur(x, c[x.cle]))}</span>
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('');
   if (onglet === notes && f.contenu?.trim()) html += contenuHtml(f.contenu);
@@ -436,15 +444,15 @@ function formulaire(f, t) {
   const c = f.champs || {};
   const champ = x => {
     const v = esc(valeur(x, c[x.cle] || '')), id = 'c-' + x.cle;
-    const opts = OPTIONS[t.code + '.' + x.cle] || (x.cle === t.champGroupe || x.cle === t.champSousGroupe ? [...new Set(fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[x.cle] || '').trim()).filter(Boolean))].sort() : null);
+    const opts = OPTIONS[modele(t.code) + '.' + x.cle] || (x.cle === t.champGroupe || x.cle === t.champSousGroupe ? [...new Set(fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[x.cle] || '').trim()).filter(Boolean))].sort() : null);
     const input = x.type === 'LONG' ? `<textarea id="${id}" style="min-height:90px">${v}</textarea>`
       : x.type === 'DATE' ? champDate(id, v)
-      : t.code === 'DOSSIER' && x.cle === 'moyen' ? `<select id="${id}">${['', ...MOYENS, ...(c.moyen && !MOYENS.includes(c.moyen) ? [c.moyen] : [])].map(o => `<option ${o === (c.moyen || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+      : modele(t.code) === 'DOSSIER' && x.cle === 'moyen' ? `<select id="${id}">${['', ...MOYENS, ...(c.moyen && !MOYENS.includes(c.moyen) ? [c.moyen] : [])].map(o => `<option ${o === (c.moyen || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
       : `<input id="${id}" value="${v}" ${opts ? `list="l-${x.cle}"` : ''} ${x.type === 'NOMBRE' ? 'inputmode="decimal"' : ''}>` +
         (opts ? `<datalist id="l-${x.cle}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '');
     return `<label class="${x.type === 'LONG' ? 'large' : ''}">${esc(x.libelle)}${input}</label>`;
   };
-  return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(t.nom)}</h2>
+  return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
     <label class="large">Titre${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
     ${t.champs.map(champ).join('')}
     <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
@@ -559,6 +567,12 @@ document.addEventListener('click', async e => {
       m.partagees = oui ? [...(m.partagees || []), f.u] : m.partagees.filter(u => u !== f.u);   // le téléphone confirme à sa prochaine synchro
       toast(oui ? 'Partagée à la prochaine synchro du téléphone' : 'Retirée à la prochaine synchro du téléphone'); return afficherSans();
     }
+    case 'deplacer': {                   // dossier ou tâche : du perso au magasin, ou l'inverse ; ses échanges suivent
+      const vers = jumelle(f.tiroir);
+      await sauver([['f:' + f.u, { ...f, tiroir: vers, modifieLe: Date.now() }]]);
+      if (vue.code === f.tiroir) vue = { type: 'tiroir', code: vers };
+      toast(duMagasin(vers) ? 'Rangée dans ' + MAGASIN : 'Remise dans le perso'); return tout();
+    }
     case 'archiver': {
       const champs = { ...(f.champs || {}) }, oui = !archivee(f);
       if (oui) champs.archive = frDate(); else delete champs.archive;
@@ -613,12 +627,12 @@ document.addEventListener('submit', async e => {
   const t = tiroir(base.tiroir), champs = { ...(base.champs || {}) };
   t.champs.forEach(x => { const brut = $('c-' + x.cle).value.trim(), v = x.type === 'DATE' ? afficheDate(brut) : brut; if (v) champs[x.cle] = v; else delete champs[x.cle]; });
   const teinte = teinteLue(e.target); if (teinte) champs.teinte = teinte; else delete champs.teinte;
-  if (base.tiroir === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
+  if (modele(base.tiroir) === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
   let titre = $('c--titre').value.trim();
   if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
   const o = { ...base, titre, contenu: $('c--contenu').value, champs, modifieLe: Date.now() };
   await sauver([['f:' + o.u, o]]);
-  choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && o.tiroir !== 'TACHE'; tout(); toast('Enregistré');
+  choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && modele(o.tiroir) !== 'TACHE'; tout(); toast('Enregistré');
 });
 
 document.addEventListener('change', e => {
