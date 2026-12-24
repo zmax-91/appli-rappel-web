@@ -1,6 +1,7 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=26';
 import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js';
 
 const $ = id => document.getElementById(id);
@@ -116,7 +117,9 @@ const valeur = (x, v) => x.type === 'DATE' ? afficheDate(v) : v;
 const frDate = (d = new Date()) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 const parDateEchange = (a, b) => (lireDate(b.champs?.date) - lireDate(a.champs?.date)) || String(b.champs?.heure || '').localeCompare(String(a.champs?.heure || '')) || (b.creeLe - a.creeLe);
 const enfants = u => fiches().filter(f => f.parent === u).sort((a, b) => a.tiroir === 'ECHANGE' && b.tiroir === 'ECHANGE' ? parDateEchange(a, b) : (a.ordre - b.ordre) || (b.creeLe - a.creeLe));
-const OPTIONS = { 'DOSSIER.statut': ['En cours', 'En attente', 'Terminé'], 'DOSSIER.type': ['Abonnement', 'Assurance', 'Garage', 'Réclamation', 'Administration', 'Autre'], 'ECHANGE.nature': ['Appel', 'Mail', 'Courrier', 'Rendez-vous', 'SMS'] };
+const OPTIONS = { 'DOSSIER.statut': ['En cours', 'En attente', 'Terminé'], 'DOSSIER.type': ['Abonnement', 'Assurance', 'Garage', 'Réclamation', 'Administration', 'Autre'], 'BUDGET.nature': ['Dépense', 'Rentrée', 'Charge fixe', 'Revenu fixe', "Objectif d'épargne", 'Plafond par mois', 'Argent de poche'],
+  'BUDGET.categorie': ['Logement', 'Énergie, eau', 'Internet, téléphone', 'Assurances', 'Crédit', 'Transport, essence', 'Courses', 'Enfants, école', 'Santé', 'Loisirs, resto', 'Abonnements', 'Impôts', 'Épargne', 'Autre', 'Salaire', 'CAF, aides', 'Autre revenu'],
+  'BUDGET.frequence': ['Chaque mois', 'Une fois par an'], 'ECHANGE.nature': ['Appel', 'Mail', 'Courrier', 'Rendez-vous', 'SMS'] };
 const MOYENS = ['Mail', 'Téléphone', 'Courrier'];
 const PIECES = { Abonnement: ['RIB', "Pièce d'identité", 'Justificatif de domicile'], Assurance: ["Pièce d'identité", "Relevé d'information", 'RIB', 'Constat ou déclaration', 'Photos', 'Factures'], Garage: ['Carte grise', 'Devis', 'Facture', 'Photos'], 'Réclamation': ['Contrat ou facture', 'Preuves (photos, captures)', 'Courrier de réclamation'], Administration: ["Pièce d'identité", 'Justificatif de domicile', "Avis d'imposition", 'Livret de famille'] };
 const pieces = t => (t || '').split('\n').filter(l => l.trim()).map(l => { const x = l.trim(), ok = x.startsWith('☑'); let nom = x.replace(/^[☑☐]\s*/, ''); const d = /\((\d{2}\/\d{2}\/\d{4})\)$/.exec(nom); nom = nom.replace(/\s*\(\d{2}\/\d{2}\/\d{4}\)$/, ''); return { nom, ok, date: d ? d[1] : '' }; });
@@ -151,6 +154,7 @@ function courrier(type, d) {
 const nouvelleFiche = (tiroirCode, parent = '') => {
   const n = { t: 'fiche', u: crypto.randomUUID().replaceAll('-', ''), tiroir: tiroirCode, titre: '', contenu: '', champs: {}, parent, epingle: false, ordre: 0, creeLe: Date.now(), modifieLe: Date.now() };
   if (tiroirCode === 'ECHANGE') n.champs = { nature: 'Appel', date: frDate(), numero: String(enfants(parent).filter(e => e.tiroir === 'ECHANGE' && (e.champs?.nature || '') === 'Appel').length + 1) };
+  if (tiroirCode === 'BUDGET') n.champs = { nature: 'Dépense', date: frDate() };
   if (modele(tiroirCode) === 'DOSSIER') n.champs = { statut: 'En cours', ouvert: frDate() };
   return n;
 };
@@ -178,6 +182,7 @@ const nbNotes = f => { const n = enfants(f.u).filter(e => e.tiroir === 'PORTRAIT
 
 function resume(f, t) {
   const c = f.champs || {}, nom = nomLigne(f, t);
+  if (t.code === 'BUDGET') return [c.montant && euros(nombreFr(c.montant)), c.epargne && `déjà ${c.epargne} €`, c.categorie, c.date && afficheDate(c.date), c.jour && `le ${c.jour} du mois`, c.frequence === 'Une fois par an' && c.frequence, c.payepar].filter(Boolean).join(' · ');
   if (t.code === 'ECHANGE') return [c.interlocuteur, c.duree, (f.contenu || '').split('\n').find(l => l.trim())].filter(Boolean).join(' · ');
   if (modele(t.code) === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape, c.relance && `relancer ${c.moyen ? 'par ' + c.moyen.toLowerCase() + ' ' : ''}le ${afficheDate(c.relance)}`].filter(Boolean).join(' · ');
   const parts = t.champs.filter(x => x.cle !== t.champCopie && x.cle !== t.champGroupe && x.cle !== t.champLigne && c[x.cle])
@@ -215,6 +220,28 @@ function rubriques() {
       <div class="dedans">${b.boutons.map(bouton).join('')}</div></section>`;
   }
   $('rubriques').innerHTML = html;
+}
+
+// ---------- Budget (mêmes calculs que data/Budget.kt, repris de Foyer Mazouz) ----------
+const euros = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const nombreFr = s => parseFloat(String(s || '').replace(/[^\d,.\-]/g, '').replace(',', '.')) || 0;
+let moisBudget = null, detailBudget = false;
+const moisDe = v => Math.floor(lireDate(v) / 100);          // AAAAMM, 0 sans date
+const moisVu = () => moisBudget ??= +frDate().slice(6) * 100 + +frDate().slice(3, 5);
+const duMois = f => !['Dépense', 'Rentrée', 'Argent de poche'].includes(f.champs?.nature) || !moisDe(f.champs.date) || moisDe(f.champs.date) === moisVu();
+function bilanBudget(l) {
+  const ym = moisVu(), par = {}; let rev = 0, ch = 0, dep = 0;
+  const cs = l.map(f => f.champs || {}).filter(c => !c.budget || c.budget === 'Foyer'), cat = (c, n) => { const k = c.categorie || 'Autre'; par[k] = (par[k] || 0) + n; };
+  cs.forEach(c => { const n = nombreFr(c.montant), an = c.frequence === 'Une fois par an';
+    if (c.nature === 'Charge fixe') { const x = an ? n / 12 : n; ch += x; cat(c, x); }
+    else if (c.nature === 'Revenu fixe') { if (!an || +c.mois === ym % 100) rev += n; }
+    else if (moisDe(c.date) === ym) { if (c.nature === 'Dépense') { dep += n; cat(c, n); } else if (c.nature === 'Rentrée') rev += n; } });
+  const plafond = Object.fromEntries(cs.filter(c => c.nature === 'Plafond par mois').map(c => [c.categorie, nombreFr(c.montant)]));
+  const ligne = (a, n, gras) => `<div class="b-ligne ${gras ? 'gras' : ''}"><span>${esc(a)}</span><span>${euros(n)}</span></div>`;
+  return `<section class="bilan-budget"><div class="jour-nav"><button class="second" data-mois-budget="-1" aria-label="Mois précédent">‹</button><strong>${esc(new Date(Math.floor(ym / 100), ym % 100 - 1, 15).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }))}</strong><button class="second" data-mois-budget="1" aria-label="Mois suivant">›</button></div>
+    ${ligne('Revenus', rev)}${ligne('Charges fixes', ch)}${ligne('Dépenses', dep)}${ligne('Reste', rev - ch - dep, true)}
+    ${Object.keys(par).length ? `<button class="lien" id="detail-budget" aria-expanded="${detailBudget}">${detailBudget ? '⌄' : '›'} Où part l'argent</button>` : ''}
+    ${detailBudget ? Object.entries(par).sort((a, b) => b[1] - a[1]).map(([k, n]) => ligne(k + (plafond[k] ? ` (plafond ${euros(plafond[k])}${n > plafond[k] ? ', dépassé' : ''})` : ''), n, plafond[k] && n > plafond[k])).join('') : ''}</section>`;
 }
 
 function details(f, t) {
@@ -284,9 +311,10 @@ function afficherListe() {
     ? (a, b) => ((lireDate(a.champs?.echeance) || 99999999) - (lireDate(b.champs?.echeance) || 99999999)) || tri(a, b)
     : tri);
   const rangee = f => tache ? !!f.champs?.fait : archivee(f);
-  const liste = toutes.filter(f => rangee(f) === archives), nArch = toutes.filter(rangee).length;
+  const enCours = toutes.filter(f => rangee(f) === archives), liste = t.code === 'BUDGET' && !archives ? enCours.filter(duMois) : enCours, nArch = toutes.filter(rangee).length;
   let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(nomEspace(t))}</h2><button id="nouvelle">+ Ajouter</button></div>` +
     ongletsArchives(toutes.length - nArch, nArch, tache ? ['À faire', 'Faites'] : undefined) + filtreAuteur(brutes);
+  if (t.code === 'BUDGET' && !archives) html += bilanBudget(enCours);
   if (t.code === 'ECOLE' && !archives) html += calendrierEcole(liste);
   const vides = t.champGroupe && !archives && !filtre ? groupesCrees(t) : [];
   if (!liste.length && !vides.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
@@ -510,8 +538,9 @@ function formulaire(f, t) {
   if (t.simple ?? (!t.enfantDe && !['VEHICULE', 'ENFANT'].includes(t.code))) {      // une page : groupe, titre, essentiel, texte, puis le reste replié
     const g = t.champs.find(x => x.cle === t.champGroupe), essentiels = (t.principaux || t.champs.filter(x => x !== g).slice(0, 4).map(x => x.cle)).map(k => t.champs.find(x => x.cle === k)).filter(Boolean);
     return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
+    ${boutonLire(t)}
     ${g ? `<div class="large"><span class="note-info">Ranger dans</span><div class="pilules" id="pastilles">${pastillesGroupes(t, (c[g.cle] || '').trim())}</div><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
-    <label class="large">Titre<input id="c--titre" value="${esc(f.titre)}" required></label>
+    <label class="large">Titre<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'BUDGET' ? 'placeholder="Vide = nom du magasin"' : 'required'}></label>
     ${essentiels.map(champ).join('')}
     <label class="large">${t.code === 'NOTE' ? 'Ma note' : esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
     <details class="large options" ${f.titre ? 'open' : ''}><summary>Plus d'options</summary><div class="form">
@@ -521,6 +550,7 @@ function formulaire(f, t) {
     <div class="boutons collant"><button type="submit">Enregistrer</button><button type="button" class="second" id="annuler">Annuler</button></div></form>`;
   }
   return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
+    ${boutonLire(t)}
     <label class="large">Titre${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
     ${t.champs.map(champ).join('')}
     <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
@@ -529,7 +559,54 @@ function formulaire(f, t) {
     <div class="boutons collant"><button type="submit">Enregistrer</button><button type="button" class="second" id="annuler">Annuler</button></div></form>`;
 }
 
+// ---------- Remplir depuis un document (lecture.js : tout se passe dans ce navigateur) ----------
+const boutonLire = t => ['TACHE', 'ENFANT', 'PORTRAIT'].includes(modele(t.code)) ? '' : `<div class="large"><label class="lire">📄 Remplir depuis un document (photo, PDF)<input type="file" id="doc" accept="image/*,application/pdf,.pdf"></label><span class="note-info" id="doc-etat"></span></div>`;
+async function lireDocument(fichier) {
+  const etat = m => { if ($('doc-etat')) $('doc-etat').textContent = m; };
+  etat('Lecture… (la première fois, 10 à 30 secondes)');
+  let r;
+  try { r = await lireFichier(fichier, p => etat(`Lecture… ${p} %`)); } catch (err) { etat(err?.name === 'PasswordException' ? 'Ce PDF est protégé par un mot de passe.' : 'Lecture impossible : ' + (err?.message || err)); return; }
+  if (!$('f-fiche') || !$('doc')) return;       // fiche fermée entre-temps
+  etat(''); $('doc').value = '';
+  const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir), cibles = placer(t, r, !$('c--titre').value.trim()), d = $('reglage');
+  const choixCible = (c, id) => `<select ${id}>${[['', 'Ne pas garder'], ['@titre', 'Titre'], ...t.champs.map(x => [x.cle, x.libelle.split(' (')[0]]), ['@note', 'Dans la note']].map(([k, n]) => `<option value="${esc(k)}" ${k === c ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+  const adresse = fichier.type.startsWith('image/') ? URL.createObjectURL(fichier) : '';
+  d.innerHTML = `<div class="envoi relire"><h2>Relis avant de remplir${r.type ? ' · ' + esc(r.type) : ''}</h2><p class="note-info">Corrige si besoin, et choisis à droite où ranger chaque donnée. Le document reste sur ce PC : il n'est ni envoyé, ni joint à la fiche.</p>
+    <div class="lignes">${adresse ? `<img src="${adresse}" alt="Document lu">` : ''}
+    ${r.elements.map((x, i) => `<div class="lu"><span class="note-info">${esc(x.libelle)}${x.sur ? ' · ✓ clé vérifiée' : ''}</span><input data-lu="${i}" value="${esc(x.valeur)}" aria-label="${esc(x.libelle)}">${choixCible(cibles[i], `data-vers="${i}" aria-label="Ranger ${esc(x.libelle)} dans"`)}</div>`).join('') || `<p>${r.lignes.length ? 'Rien reconnu d\'office : range les lignes lues toi-même.' : 'Aucun texte lu. Essaie une photo plus nette, sans reflet.'}</p>`}
+    ${r.lignes.length ? `<details ${r.elements.length ? '' : 'open'}><summary>Toutes les lignes lues (${r.lignes.length})</summary>${r.lignes.map((x, i) => `<div class="lu brute"><span>${esc(x)}</span>${choixCible('', `data-ligne="${i}" aria-label="Ranger cette ligne dans"`)}</div>`).join('')}</details>` : ''}</div>
+    <div class="boutons"><button type="button" id="doc-remplir">Remplir la fiche</button><button type="button" class="second" id="r-annuler">Annuler</button></div></div>`;
+  d.lecture = { r, t }; d.addEventListener('close', () => { if (adresse) URL.revokeObjectURL(adresse); }, { once: true }); d.showModal();
+}
+function remplirDepuisLecture() {
+  const d = $('reglage'), { r, t } = d.lecture, m = {}, note = []; let titre = '';
+  const mettre = (c, v, libelle) => { v = v.trim(); if (!v || !c) return;
+    if (c === '@titre') titre = (titre + ' ' + v).trim(); else if (c === '@note') note.push((libelle ? libelle + ' : ' : '') + v);
+    else { const ty = t.champs.find(x => x.cle === c)?.type, x = ty === 'DATE' ? dateLue(v) || v : ty === 'NOMBRE' ? montants(v).at(-1) || v : v; m[c] = m[c] && ty !== 'DATE' && ty !== 'NOMBRE' ? m[c] + ' ' + x : x; } };
+  r.elements.forEach((x, i) => mettre(d.querySelector(`[data-vers="${i}"]`).value, d.querySelector(`[data-lu="${i}"]`).value, x.libelle));
+  r.lignes.forEach((x, i) => mettre(d.querySelector(`[data-ligne="${i}"]`)?.value, x, ''));
+  d.close();
+  for (const [c, v] of Object.entries(m)) { const e = $('c-' + c); if (!e) continue; e.value = v; if (c === t.champGroupe && $('pastilles')) rangerDans(t, v); }
+  if (titre) $('c--titre').value = titre;
+  if (note.length) $('c--contenu').value = [$('c--contenu').value.trim(), ...note].filter(Boolean).join('\n');
+  const o = document.querySelector('#f-fiche details.options'); if (o) o.open = true;
+  modifie = true; toast('Rempli : vérifie, puis « Enregistrer »');
+}
+
 // ---------- Journal ----------
+// Brouillons : ce qui est tapé pour un jour sans être enregistré. Gardés sur ce PC, chiffrés, jamais envoyés à l'agenda.
+let brouillons = null;
+async function chargerBrouillons() {
+  if (brouillons) return;
+  brouillons = {};
+  try { const x = memoire('brouillons', null); if (x) brouillons = JSON.parse(await cles.dechiffrer(x.d, x.iv)); } catch { /* autre phrase secrète : on repart de zéro */ }
+}
+async function retenirBrouillons() { retenir('brouillons', await cles.chiffrer(JSON.stringify(brouillons))); }
+function garderBrouillon() {
+  const v = $('j-note').value;
+  if (v === (els.get('j:' + jour)?.note || '')) delete brouillons[jour]; else brouillons[jour] = v;
+  retenirBrouillons(); $('j-brouillon').hidden = brouillons[jour] === undefined;
+}
 const aujourdhui = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let jour = aujourdhui();
 
@@ -546,9 +623,11 @@ function afficherJournal() {
     ${[...groupes].map(([g, bs]) => `<div class="note-info">${esc(g)}</div><div class="pilules">${bs.map(b =>
       `<button class="pilule ${titres.includes(b.libelle) ? 'on' : ''}" data-mot="${esc(b.libelle)}">${esc(b.libelle)}</button>`).join('')}</div>`).join('')}
     <label class="note-info">Titre agenda : <strong id="j-titres">${esc(titres.join(', ') || '—')}</strong></label>
-    <textarea id="j-note" placeholder="Note du jour">${esc(j.note)}</textarea>
+    <p class="note-info" id="j-brouillon" ${brouillons?.[jour] === undefined ? 'hidden' : ''}>📝 <strong>Brouillon</strong> : gardé sur ce PC, pas encore enregistré. <button class="lien" id="j-effacer">Effacer</button></p>
+    <textarea id="j-note" placeholder="Note du jour">${esc(brouillons?.[jour] ?? j.note)}</textarea>
     <div class="boutons"><button id="j-enregistrer">Enregistrer la journée</button></div>
-    <p class="note-info">L'événement Google Agenda est créé par le téléphone à la prochaine synchro, quand tu valides la journée.</p>`;
+    <p class="note-info">L'événement Google Agenda est créé par le téléphone à la prochaine synchro, quand tu valides la journée.</p>
+    ${Object.keys(brouillons || {}).some(d => d !== jour) ? `<div class="note-info">Brouillons à terminer</div><div class="pilules">${Object.keys(brouillons).filter(d => d !== jour).sort().reverse().map(d => `<button class="pilule" data-brouillon="${esc(d)}">📝 ${esc(d.split('-').reverse().join('/'))}</button>`).join('')}</div>` : ''}`;
   $('detail').innerHTML = '';
 }
 
@@ -589,6 +668,7 @@ document.addEventListener('click', async e => {
     if (!peutQuitter()) return;
     const t = tiroir(vue.code), [g, ...s] = b.dataset.ajout.split('/'), n = nouvelleFiche(vue.code);
     if (g === 'Autres') delete n.champs[t.champGroupe]; else n.champs[t.champGroupe] = g;
+    if (t.code === 'BUDGET' && !['Dépense', 'Rentrée', 'Argent de poche'].includes(g)) delete n.champs.date;
     if (s.length && t.champSousGroupe) n.champs[t.champSousGroupe] = s.join('/');
     nouvelle = n; choisie = null; edition = true; $('appli').classList.add('voir-detail'); $('detail').innerHTML = formulaire(n, t); $('c--titre').focus(); return;
   }
@@ -597,6 +677,8 @@ document.addEventListener('click', async e => {
     return fenetreEnvoi(fiches().filter(f => f.tiroir === t.code && !f.parent && garder(f) && archivee(f) === archives && nomGroupe(f.champs?.[t.champGroupe]) === g && (!sous || nomGroupe(f.champs?.[t.champSousGroupe]) === sous)).sort(tri), sous || g);
   }
   if (b.dataset.par) return envoyer(b.dataset.par);
+  if (b.dataset.brouillon) { jour = b.dataset.brouillon; return afficherJournal(); }
+  if (b.dataset.moisBudget) { const n = Math.floor(moisVu() / 100) * 12 + moisVu() % 100 - 1 + +b.dataset.moisBudget; moisBudget = Math.floor(n / 12) * 100 + n % 12 + 1; return afficherSans(); }
   if (b.dataset.dansGroupe !== undefined) return rangerDans(tiroir((nouvelle || els.get('f:' + choisie)).tiroir), b.classList.contains('on') ? '' : b.dataset.dansGroupe);
   if (b.dataset.dansNouveau !== undefined) { const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir); return nouveauGroupe(t, n => { rangerDans(t, n); if (vue.type === 'tiroir') afficherListe(); }); }
   if (b.dataset.menu) return reglerMenu(b.dataset.menu);
@@ -627,7 +709,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.mot !== undefined) {
     const n = $('j-note'), mot = b.dataset.mot, p = n.selectionStart ?? n.value.length;
     const avant = n.value.slice(0, p).replace(/[\s,]*$/, ''), apres = n.value.slice(p);
-    n.value = (avant ? avant + ', ' : '') + mot + apres; modifie = true; n.focus(); n.selectionStart = n.selectionEnd = (avant ? avant.length + 2 : 0) + mot.length;
+    n.value = (avant ? avant + ', ' : '') + mot + apres; garderBrouillon(); n.focus(); n.selectionStart = n.selectionEnd = (avant ? avant.length + 2 : 0) + mot.length;
     return;
   }
   const f = choisie && els.get('f:' + choisie);
@@ -677,9 +759,12 @@ document.addEventListener('click', async e => {
     case 'envoyer': return fenetreEnvoi([f]);
     case 'r-supprimer': await $('reglage').supprimer(); $('reglage').close(); return toast('Groupe supprimé');
     case 'r-annuler': return $('reglage').close();
+    case 'j-effacer': delete brouillons[jour]; await retenirBrouillons(); return afficherJournal();
+    case 'detail-budget': detailBudget = !detailBudget; return afficherSans();
+    case 'doc-remplir': return remplirDepuisLecture();
     case 'j-enregistrer': {
       const j = els.get('j:' + jour) || { t: 'jour', u: jour, date: jour, libelles: '', note: '' };
-      await sauver([['j:' + jour, { ...j, note: $('j-note').value }]]); modifie = false; toast('Journée enregistrée'); return;
+      const d = jour; await sauver([['j:' + d, { ...j, note: $('j-note').value }]]); delete brouillons[d]; await retenirBrouillons(); afficherJournal(); toast('Journée enregistrée'); return;
     }
   }
   if (b.dataset.enfant) {
@@ -695,7 +780,7 @@ document.addEventListener('contextmenu', async e => {
   const j = els.get('j:' + jour) || { t: 'jour', u: jour, date: jour, libelles: '', note: '' };
   const t = j.libelles ? j.libelles.split('|').filter(Boolean) : [];
   const n = t.includes(b.dataset.mot) ? t.filter(x => x !== b.dataset.mot) : [...t, b.dataset.mot];
-  await sauver([['j:' + jour, { ...j, note: $('j-note').value, libelles: n.join('|') }]]); modifie = false;
+  await sauver([['j:' + jour, { ...j, libelles: n.join('|') }]]);     // la note, elle, reste en brouillon
   afficherJournal();
 });
 
@@ -715,6 +800,7 @@ document.addEventListener('submit', async e => {
   if (modele(base.tiroir) === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
   let titre = $('c--titre').value.trim();
   if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
+  if (!titre && base.tiroir === 'BUDGET') titre = champs.magasin || champs.categorie || 'Sans titre';
   const o = { ...base, titre, contenu: $('c--contenu').value, champs, modifieLe: Date.now() };
   await sauver([['f:' + o.u, o]]);
   choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && modele(o.tiroir) !== 'TACHE'; tout(); toast('Enregistré');
@@ -727,6 +813,7 @@ document.addEventListener('change', e => {
     return;
   }
   if (e.target.classList.contains('cache-date') && e.target.value) { e.target.closest('.avec-date').querySelector('[data-date]').value = afficheDate(e.target.value); modifie = true; return; }
+  if (e.target.id === 'doc' && e.target.files[0]) return lireDocument(e.target.files[0]);
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
   if (e.target.id === 'j-date' && e.target.value) {
     if (!peutQuitter()) { e.target.value = jour; return; }
@@ -746,7 +833,8 @@ document.addEventListener('input', e => {
     const l = e.target.closest('.palette').querySelector('.libre'), r = l.querySelector('input');
     l.hidden = false; l.style.setProperty('--c', e.target.value); r.value = e.target.value.toUpperCase(); r.checked = true;
   }
-  if (e.target.closest('#f-fiche') || e.target.id === 'j-note') modifie = true;
+  if (e.target.id === 'j-note') garderBrouillon();
+  if (e.target.closest('#f-fiche')) modifie = true;
   if (e.target.dataset.date !== undefined && !(e.inputType || '').startsWith('delete') && e.target.selectionEnd === e.target.value.length) e.target.value = masque(e.target.value);
 });
 window.addEventListener('beforeunload', e => { if (modifie) e.preventDefault(); });
@@ -781,6 +869,7 @@ async function actualiser() {
 // ---------- Ouverture ----------
 async function demarrer() {
   $('verrou').hidden = true; $('appli').hidden = false;
+  await chargerBrouillons();
   await charger();
   if (!vue.code && meta()) vue = { type: 'tiroir', code: (meta().accueil.find(a => !['JOURNAL', 'BILAN'].includes(a.code)) || { code: 'NOTE' }).code };
   tout();

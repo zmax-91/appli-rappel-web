@@ -114,6 +114,10 @@ select{width:auto}
 .palette input[type=color]{width:34px;height:28px;padding:2px}
 #reglage{border:0;border-radius:14px;padding:18px;width:min(440px,94vw);background:var(--fond);color:var(--encre);box-shadow:0 12px 40px #1e3a8a33}
 #reglage::backdrop{background:#12263A44}#reglage h2{margin:0;font-size:17px}
+.lire{display:inline-block;background:var(--bleu-clair);color:#1E3A8A;font-weight:600;padding:6px 12px;border-radius:9px;cursor:pointer}.lire input{position:absolute;width:1px;height:1px;opacity:0}.lire:focus-within{outline:2px solid #1E3A8A}
+.relire img{max-width:100%;max-height:220px;object-fit:contain;border-radius:8px}
+.lu{display:grid;grid-template-columns:1fr minmax(120px,170px);gap:3px 8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--ligne)}.lu .note-info{grid-column:1/-1;margin:0}.relire .lu input{width:100%;height:auto;margin:0}.lu.brute{font-size:13px;overflow-wrap:anywhere}
+.bilan-budget{background:#10B9811a;border:1px solid #10B98173;border-radius:12px;padding:8px 12px;margin:6px 0}.b-ligne{display:flex;justify-content:space-between;gap:10px;padding:2px 0}.b-ligne.gras{font-weight:700}
 .plus-fiche{flex:none;min-height:24px;padding:1px 9px;font-size:12px;font-weight:700;text-transform:none;letter-spacing:0;background:#ffffffb8;color:#12263A}
 .options summary{cursor:pointer;font-weight:600;color:#1E3A8A;padding:4px 0}
 #nouveau-groupe{margin:6px 0 14px}
