@@ -1,8 +1,9 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=28';
-import { importer, sauvegarde } from './echange.js?v=28';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=29';
+import { importer, sauvegarde } from './echange.js?v=29';
+import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=29';
 import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js';
 
 const $ = id => document.getElementById(id);
@@ -78,6 +79,12 @@ const tiroir = code => {
   if (t && code === 'DOSSIER' && !t.champs.some(x => x.cle === 'moyen')) {      // téléphone pas encore à jour
     const i = t.champs.findIndex(x => x.cle === 'relance') + 1;
     return { ...t, nom: nomMenu(t), champs: [...t.champs.slice(0, i), { cle: 'moyen', libelle: 'Relancer par', type: 'TEXTE', onglet: 'Suivi' }, ...t.champs.slice(i)] };
+  }
+  if (t && code === 'ABONNEMENT' && !t.champs.some(x => x.cle === 'client')) {   // téléphone pas encore à jour
+    const i = t.champs.findIndex(x => x.cle === 'numero') + 1, tel = t.champs.find(x => x.cle === 'telephone'), plus = (cle, libelle) => ({ cle, libelle, type: 'TEXTE', onglet: t.champs[0].onglet });
+    const reste = t.champs.filter(x => x !== tel);
+    return { ...t, nom: nomMenu(t), principaux: ['titulaire', 'numero', 'client', 'telephone', 'mail', 'prix', 'engagement'],
+      champs: [...reste.slice(0, i), plus('client', 'N° client'), tel || plus('telephone', 'Téléphone service client'), plus('mail', 'Mail'), ...reste.slice(i)] };
   }
   return t ? (code === 'PORTRAIT' ? { ...t, champs: t.champs.filter(x => !['humeur', 'ecole'].includes(x.cle)) } : { ...t, nom: nomMenu(t) }) : tiroirVide(code);
 };
@@ -273,7 +280,7 @@ async function importerFichier(fichier) {
     if (!meta()) throw new Error('synchronise d\'abord le téléphone (Réglages › Version PC)');
     const r = await importer(racine, els, new Set(meta().tiroirs.map(t => t.code)));
     if (r.ecritures.length) await ecrire(r.ecritures);
-    bilanImport = '✓ ' + r.message;
+    bilanImport = '✓ ' + r.message + await relierContrats();
   } catch (err) { bilanImport = 'Import impossible : ' + err.message + '. Tu peux recommencer sans créer de doublons.'; }
   rubriques(); if (vue.type === 'reglages') afficherReglages(); else toast(bilanImport);
 }
@@ -360,7 +367,7 @@ function afficherListe() {
     return;
   }
   if (q) {
-    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== 'teinte' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
+    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== 'teinte' && k !== 'contrat' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
     const r = fiches().filter(f => texte(f).includes(q)).sort(tri).slice(0, 200);
     $('liste').innerHTML = `<div class="titre-liste"><h2>${r.length} résultat${r.length > 1 ? 's' : ''}</h2></div>` +
       (r.map(f => { const t = tiroir(f.tiroir); return ligneHtml(f, t, t.icone + ' ' + nomEspace(t) + (archivee(f) ? ' · archivée' : '')); }).join('') || '<p class="vide">Rien trouvé.</p>');
@@ -386,7 +393,7 @@ function afficherListe() {
   const enCours = toutes.filter(f => rangee(f) === archives), liste = t.code === 'BUDGET' && !archives ? enCours.filter(duMois) : enCours, nArch = toutes.filter(rangee).length;
   let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(nomEspace(t))}</h2><button id="nouvelle">+ Ajouter</button></div>` +
     ongletsArchives(toutes.length - nArch, nArch, tache ? ['À faire', 'Faites'] : undefined) + filtreAuteur(brutes);
-  if (t.code === 'BUDGET' && !archives) html += bilanBudget(enCours);
+  if (t.code === 'BUDGET' && !archives) html += bilanBudget(enCours) + aRelierHtml();
   if (t.code === 'ECOLE' && !archives) html += calendrierEcole(liste);
   const vides = t.champGroupe && !archives && !filtre ? groupesCrees(t) : [];
   if (!liste.length && !vides.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
@@ -459,6 +466,34 @@ function contenuHtml(txt) {
   return `<div class="contenu">${out.join('')}</div>`;
 }
 
+// ---------- Budget et fiches contrat (contrats.js) ----------
+const montantBudget = b => { const c = b.champs || {}; return [c.montant && euros(nombreFr(c.montant)), c.frequence?.toLowerCase(), c.jour && `le ${c.jour}`].filter(Boolean).join(' · '); };
+const numerosContrat = f => { const c = f.champs || {}; return [c.operateur, c.titulaire, c.numero].filter(Boolean).join(' · '); };
+const carteLien = (haut, titre, bas, attribut) => `<button class="lien-fiche" ${attribut}><span class="note-info">${haut}</span><strong>${esc(titre)} ›</strong>${bas ? `<span class="note-info">${esc(bas)}</span>` : ''}</button>`;
+function aRelierHtml() {
+  const l = plan(fiches()).filter(x => x.aRelier);
+  return l.length ? `<details class="a-relier"><summary>${l.length} ligne(s) : choisir la fiche contrat</summary>${l.map(x => `<button class="lien" data-u="${esc(x.budget.u)}">${esc(x.budget.titre)} ›</button>`).join('')}</details>` : '';
+}
+function liensHtml(f) {
+  const lignes = lignesDe(f, fiches()).map(b => carteLien('💶 Dans le Budget', b.titre, montantBudget(b), `data-u="${esc(b.u)}"`)).join('');
+  if (!concerne(f)) return lignes;
+  const x = contratDe(f, fiches()), c = x?.champs || {}, liste = contrats(fiches()).sort(tri);
+  const choisir = `<select id="relier" aria-label="Relier à une fiche contrat"><option value="">${x ? 'Changer de fiche…' : 'Choisir une fiche…'}</option>${liste.map(a => `<option value="${esc(a.u)}">${esc([a.titre, numerosContrat(a)].filter(Boolean).join(' · '))}</option>`).join('')}${x ? `<option value="${AUCUN}">Ne plus relier (les deux fiches restent)</option>` : ''}</select>`;
+  if (x) return carteLien('📱 Fiche contrat', x.titre, [c.numero, c.client && 'client ' + c.client, c.telephone].filter(Boolean).join(' · ') || 'Téléphone, mail, n° de contrat, n° client : à compléter', `data-u="${esc(x.u)}"`) + choisir;
+  const p = plan(fiches()).find(l => l.budget.u === f.u), ps = p?.aRelier ? p.propositions.slice(0, 6) : [];
+  return (ps.length ? `<p class="note-info">C'est peut-être l'une de ces fiches :</p>${ps.map(a => carteLien('📱 Relier à', a.titre, numerosContrat(a), `data-relier="${esc(a.u)}"`)).join('')}` : '') +
+    `<div class="boutons"><button class="second" id="creer-contrat">+ Créer la fiche contrat</button>${choisir}</div>`;
+}
+async function relier(f, u) { await sauver([['f:' + f.u, { ...f, champs: { ...f.champs, contrat: u }, modifieLe: Date.now() }]]); toast(u === AUCUN ? 'Lien retiré' : 'Fiches reliées'); afficherSans(); }
+// Relie et crée ce qui est sûr, après chaque lecture ou import. Sans réseau, ce sera pour la prochaine fois.
+async function relierContrats() {
+  if (!meta()?.tiroirs.some(t => t.code === 'BUDGET')) return '';
+  try {
+    const r = await completer(fiches(), els); if (r.ecritures.length) await ecrire(r.ecritures);
+    return (r.creees + r.reliees ? ` Fiches contrat : ${r.creees} créées, ${r.reliees} reliées.` : '') + (r.choix ? ` ${r.choix} ligne(s) du Budget à relier toi-même.` : '');
+  } catch { return ''; }
+}
+
 function afficherDetail() {
   const d = $('detail');
   const f = choisie && els.get('f:' + choisie);
@@ -490,6 +525,7 @@ function afficherDetail() {
     `<div class="champ"><span class="l">${esc(x.libelle)}</span><span class="v">${esc(valeur(x, c[x.cle]))}</span>
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('');
   if (onglet === notes && f.contenu?.trim()) html += contenuHtml(f.contenu);
+  if (onglet === ongs[0]) html += liensHtml(f);
   for (const te of filles) {
     let es = enfants(f.u).filter(e => e.tiroir === te.code);
     if (te.code === 'PORTRAIT') es = es.sort((a, b) => lireDate(b.champs?.date) - lireDate(a.champs?.date));
@@ -628,7 +664,9 @@ function lireFormulaire(base, t) {
 
 function formulaire(f, t) {
   const c = f.champs || {}, apercu = `<div class="large apercu"><span class="note-info">Aperçu dans la liste</span><div id="apercu">${carteApercu(f, t)}</div></div>`;
+  const lignes = lignesDe(f, fiches());
   const champ = x => {
+    if (x.cle === 'prix' && lignes.length && !c.prix) return `<div class="note-info">Montant (dans le Budget) : ${esc(lignes.map(montantBudget).join(' + '))}<input type="hidden" id="c-prix" value=""></div>`;      // le montant ne se saisit que là-bas
     const place = x.cle === t.champLigne || x.cle === t.champCopie ? ' · 2e ligne' : '';
     const v = esc(valeur(x, c[x.cle] || '')), id = 'c-' + x.cle;
     const opts = OPTIONS[modele(t.code) + '.' + x.cle] || (x.cle === t.champGroupe || x.cle === t.champSousGroupe ? [...new Set(fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[x.cle] || '').trim()).filter(Boolean))].sort() : null);
@@ -784,6 +822,7 @@ document.addEventListener('click', async e => {
   }
   if (b.dataset.restaurer) { await restaurer(els.get('f:' + b.dataset.restaurer)); toast('Fiche restaurée'); return tout(); }
   if (b.dataset.effacer) { const x = els.get('f:' + b.dataset.effacer); return confirmer(`Effacer « ${x.titre || 'Sans titre'} » pour de bon ?`, 'Impossible à récupérer ensuite, photos comprises.', 'Effacer pour de bon', async () => { await effacer([x]); tout(); }); }
+  if (b.dataset.relier) return relier(els.get('f:' + choisie), b.dataset.relier);
   if (b.dataset.par) return envoyer(b.dataset.par);
   if (b.dataset.brouillon) { jour = b.dataset.brouillon; return afficherJournal(); }
   if (b.dataset.moisBudget) { const n = Math.floor(moisVu() / 100) * 12 + moisVu() % 100 - 1 + +b.dataset.moisBudget; moisBudget = Math.floor(n / 12) * 100 + n % 12 + 1; return afficherSans(); }
@@ -864,6 +903,12 @@ document.addEventListener('click', async e => {
     case 'j-avant': return peutQuitter() && decalerJour(-1);
     case 'j-apres': return peutQuitter() && decalerJour(1);
     case 'j-auj': if (peutQuitter()) { jour = aujourdhui(); afficherJournal(); } return;
+    case 'creer-contrat': {
+      const u = await uidContrat(f), ici = els.get('f:' + u);
+      if (ici?.tiroir === 'CORBEILLE') await restaurer(ici);
+      await sauver([...(ici ? [] : [['f:' + u, await neuve(f, fiches())]]), ['f:' + f.u, { ...f, champs: { ...f.champs, contrat: u }, modifieLe: Date.now() }]]);
+      choisie = u; onglet = null; edition = true; nouvelle = null; rubriques(); afficherListe(); return afficherDetail();
+    }
     case 'sauvegarder': return telechargerSauvegarde();
     case 'nouveau-groupe': return nouveauGroupe(tiroir(vue.code), () => afficherSans());
     case 'envoyer': return fenetreEnvoi([f]);
@@ -909,6 +954,7 @@ document.addEventListener('submit', async e => {
   const teinte = teinteLue(e.target); if (teinte) champs.teinte = teinte; else delete champs.teinte;
   if (modele(base.tiroir) === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
   await sauver([['f:' + o.u, o]]);
+  if (concerne(o)) await relierContrats();
   choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && modele(o.tiroir) !== 'TACHE'; tout(); toast('Enregistré');
 });
 
@@ -919,6 +965,7 @@ document.addEventListener('change', e => {
     return;
   }
   if (e.target.classList.contains('cache-date') && e.target.value) { e.target.closest('.avec-date').querySelector('[data-date]').value = afficheDate(e.target.value); modifie = true; return; }
+  if (e.target.id === 'relier' && e.target.value) return relier(els.get('f:' + choisie), e.target.value);
   if (e.target.id === 'import' && e.target.files[0]) return importerFichier(e.target.files[0]);
   if (e.target.id === 'doc' && e.target.files[0]) return lireDocument(e.target.files[0]);
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
@@ -970,7 +1017,7 @@ async function sauver(liste) {
 async function actualiser() {
   // Jamais pendant une saisie : elle serait effacée.
   if (edition || modifie || $('liste').contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) return;
-  try { await charger(); rubriques(); if (vue.type === 'journal') afficherJournal(); else afficherSans(); } catch (err) { $('etat').textContent = 'Hors ligne'; }
+  try { await charger(); await relierContrats(); rubriques(); if (vue.type === 'journal') afficherJournal(); else afficherSans(); } catch (err) { $('etat').textContent = 'Hors ligne'; }
 }
 
 // ---------- Ouverture ----------
@@ -978,6 +1025,7 @@ async function demarrer() {
   $('verrou').hidden = true; $('appli').hidden = false;
   await chargerBrouillons();
   await charger();
+  await relierContrats();
   if (!vue.code && meta()) vue = { type: 'tiroir', code: (meta().accueil.find(a => !['JOURNAL', 'BILAN'].includes(a.code)) || { code: 'NOTE' }).code };
   tout();
   // Toutes les 5 min et au retour sur la page : la page relit tout à chaque fois, et l'offre gratuite de Firestore est limitée par jour.

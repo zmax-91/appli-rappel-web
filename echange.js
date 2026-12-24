@@ -2,7 +2,7 @@
 // Rien n'est envoyé d'ici : `importer` rend la liste des éléments à écrire, app.js les chiffre et les enregistre.
 
 /** Même contenu importé = même identifiant, sur téléphone et PC : la synchro n'en garde qu'un. */
-async function uidImport(...morceaux) {
+export async function uidImport(...morceaux) {
   const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(morceaux.join('\u0001')));
   return [...new Uint8Array(h)].slice(0, 16).map(x => x.toString(16).padStart(2, '0')).join('');
 }

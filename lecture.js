@@ -182,7 +182,7 @@ export function analyser(brutes) {
 const CIBLES = {
   montant: /^(montant|prix|somme)/, magasin: /^(magasin|achete chez|fournisseur|operateur|organisme|garage)/, date: /^(date d.achat|date|achete le)$/, reference: /reference|^n° de (contrat|dossier|ligne)/,
   titulaire: /^(titulaire|pour qui|nom)$/, naissance: /ne\(e\) le|naissance$/, lieu: /lieu de naissance/, taille: /^taille$/, yeux: /yeux/, adresse: /^adresse$|^adresse pour/, delivre: /^delivre le/,
-  expire: /^(expire|fin de validite|echeance)/, autorite: /^delivre par/, numero: /^numero$/, secu: /secu/, iban: /^iban/, bic: /^bic/, banque: /^banque/, telephone: /telephone/, email: /mail/, siret: /siret/, immat: /immatriculation/,
+  expire: /^(expire|fin de validite|echeance)/, autorite: /^delivre par/, numero: /^numero$/, secu: /secu/, iban: /^iban/, bic: /^bic/, banque: /^banque/, telephone: /telephone/, email: /mail/, ref_client: /^n° client/, ref_contrat: /^n° de (contrat|ligne)/, siret: /siret/, immat: /immatriculation/,
 };
 const EN_NOTE = ['reference', 'ref_client', 'ref_contrat', 'ref_commande', 'ref_dossier', 'naissance', 'secu', 'iban', 'bic', 'immat', 'expire'];
 /** Où va chaque donnée : clé d'un champ, « @titre », « @note » ou « » (pas gardée). */

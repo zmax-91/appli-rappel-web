@@ -153,3 +153,5 @@ select{width:auto}
 .choix-sort{display:flex;gap:8px;align-items:center;padding:5px 0}.choix-sort input{width:18px;height:18px;margin:0;flex:none}.apercu{pointer-events:none}.apercu .carte{max-width:420px}
 
 .reglages{background:#fff;border:1px solid var(--ligne);border-radius:12px;padding:10px 14px;margin:8px 0}.reglages h3{margin:0 0 8px;font-size:15px}.reglages p{margin:6px 0 0}header button.second{white-space:nowrap}
+
+.lien-fiche{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:color-mix(in srgb,#14B8A6 10%,#fff);color:var(--encre);border:1px solid color-mix(in srgb,#14B8A6 40%,#fff);border-radius:12px;padding:8px 12px;margin:6px 0}.lien-fiche .note-info{margin:0}#relier{max-width:100%}.a-relier{margin:6px 0}.a-relier summary{cursor:pointer;font-weight:600;font-size:14px}.a-relier .lien{display:block}
