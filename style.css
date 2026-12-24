@@ -151,3 +151,5 @@ select{width:auto}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 
 .choix-sort{display:flex;gap:8px;align-items:center;padding:5px 0}.choix-sort input{width:18px;height:18px;margin:0;flex:none}.apercu{pointer-events:none}.apercu .carte{max-width:420px}
+
+.reglages{background:#fff;border:1px solid var(--ligne);border-radius:12px;padding:10px 14px;margin:8px 0}.reglages h3{margin:0 0 8px;font-size:15px}.reglages p{margin:6px 0 0}header button.second{white-space:nowrap}

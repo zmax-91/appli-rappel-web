@@ -1,7 +1,8 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=27';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=28';
+import { importer, sauvegarde } from './echange.js?v=28';
 import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js';
 
 const $ = id => document.getElementById(id);
@@ -35,7 +36,10 @@ async function lister() {
   return tout;
 }
 
-async function ecrire(liste) {           // liste de [cle, objet | null (= supprimer)]
+async function ecrire(liste) {           // liste de [cle, objet | null (= supprimer)], envoyée par paquets de 200
+  for (let i = 0; i < liste.length; i += 200) await ecrirePaquet(liste.slice(i, i + 200));
+}
+async function ecrirePaquet(liste) {
   const writes = [];
   for (const [cle, o] of liste) {
     const id = await cles.idElement(cle);
@@ -240,7 +244,44 @@ function rubriques() {
   }
   const n = dansCorbeille().length;
   if (n || vue.type === 'corbeille') html += `<div class="seuls"><div class="entree"><button data-code="CORBEILLE" class="${vue.type === 'corbeille' ? 'actif' : ''}"><span>🗑️</span><span class="nom">Corbeille</span><span class="n">${n || ''}</span></button></div></div>`;
+  html += `<div class="seuls"><div class="entree"><button data-code="REGLAGES" class="${vue.type === 'reglages' ? 'actif' : ''}"><span>⚙️</span><span class="nom">Réglages</span><span class="n"></span></button></div></div>`;
   $('rubriques').innerHTML = html;
+}
+
+// ---------- Réglages ----------
+let bilanImport = '';
+function afficherReglages() {
+  const bloc = (titre, html) => `<section class="reglages"><h3>${titre}</h3>${html}</section>`;
+  $('liste').innerHTML = `<div class="titre-liste"><h2>⚙️ Réglages</h2></div>` +
+    bloc('Importer un fichier (.json)', `<label class="bouton">Choisir le fichier<input type="file" id="import" accept=".json,application/json" hidden></label>
+      <p class="note-info" id="import-etat">${esc(bilanImport)}</p>
+      <p class="note-info"><strong>Budget de Foyer Mazouz</strong> : dans Foyer Mazouz, Score › « Télécharger une sauvegarde de tout », puis choisis ce fichier ici. Seul le budget est lu.</p>
+      <p class="note-info">Marche aussi avec les fichiers d'import et les sauvegardes d'Appli Rappel. Ce qui est déjà là n'est pas ajouté une deuxième fois. Supprime ensuite le fichier de ce PC.</p>`) +
+    bloc('Sauvegarde', `<button id="sauvegarder">Faire une sauvegarde</button><p class="note-info">Un fichier avec tes fiches et ton journal, sans les photos. Il se relit ici ou sur le téléphone. Il contient tes papiers en clair : ne le partage pas.</p>`) +
+    bloc('Synchronisation', `<button class="second" id="actualiser">Actualiser maintenant</button><p class="note-info">Cette page relit tout seule les données toutes les 5 minutes.</p>`) +
+    bloc('Corbeille', `<button class="second" data-code="CORBEILLE" data-aller>Ouvrir la corbeille (${dansCorbeille().length})</button>`) +
+    bloc('Ce PC', `<button class="second" id="fermer">Verrouiller et oublier la phrase sur ce PC</button>`) +
+    bloc('Noms et couleurs', `<p class="note-info">Le ✎ à côté de chaque menu et de chaque groupe.</p>`) +
+    bloc('Sur le téléphone seulement', `<p class="note-info">Choix de l'agenda Google, rappel du soir et notifications, empreinte, notes après un appel, partage en famille, ordre et boutons de l'accueil, phrase secrète, et « Nettoyer les doublons » (il réunit aussi les photos, qui restent sur le téléphone).</p>`);
+}
+async function importerFichier(fichier) {
+  const etat = m => { bilanImport = m; if ($('import-etat')) $('import-etat').textContent = m; };
+  etat('Import en cours…');
+  try {
+    let racine; try { racine = JSON.parse((await fichier.text()).replace(/^\uFEFF/, '')); } catch { throw new Error('ce fichier n\'est pas un .json lisible'); }
+    await charger();                     // l'état le plus récent, téléphone compris
+    if (!meta()) throw new Error('synchronise d\'abord le téléphone (Réglages › Version PC)');
+    const r = await importer(racine, els, new Set(meta().tiroirs.map(t => t.code)));
+    if (r.ecritures.length) await ecrire(r.ecritures);
+    bilanImport = '✓ ' + r.message;
+  } catch (err) { bilanImport = 'Import impossible : ' + err.message + '. Tu peux recommencer sans créer de doublons.'; }
+  rubriques(); if (vue.type === 'reglages') afficherReglages(); else toast(bilanImport);
+}
+function telechargerSauvegarde() {
+  const s = sauvegarde(els), a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(s, null, 2)], { type: 'application/json' }));
+  a.download = `appli-rappel-${aujourdhui()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  toast(`Sauvegarde : ${s.fiches.length} fiches`);
 }
 
 function afficherCorbeille() {
@@ -313,6 +354,7 @@ function replies(code) {
 
 function afficherListe() {
   const q = $('cherche').value.trim().toLowerCase();
+  if (vue.type === 'reglages' && !q) { afficherReglages(); return; }
   if (!meta()) {
     $('liste').innerHTML = `<p class="vide">Rien encore ici. Sur le téléphone : Réglages › Version PC › Synchroniser maintenant.</p>`;
     return;
@@ -763,10 +805,10 @@ document.addEventListener('click', async e => {
     return afficherListe();
   }
   if (b.dataset.copie !== undefined) { e.stopPropagation(); return copier(b.dataset.copie); }
-  if (b.closest('#rubriques') && b.dataset.code) {
+  if ((b.closest('#rubriques, header') || b.dataset.aller !== undefined) && b.dataset.code) {
     if (!peutQuitter()) return;
     edition = false; nouvelle = null; archives = false; filtre = ''; deplies.clear();
-    vue = b.dataset.code === 'JOURNAL' ? { type: 'journal' } : b.dataset.code === 'BILAN' ? { type: 'bilan' } : b.dataset.code === 'CORBEILLE' ? { type: 'corbeille' } : { type: 'tiroir', code: b.dataset.code };
+    vue = b.dataset.code === 'JOURNAL' ? { type: 'journal' } : b.dataset.code === 'BILAN' ? { type: 'bilan' } : b.dataset.code === 'CORBEILLE' ? { type: 'corbeille' } : b.dataset.code === 'REGLAGES' ? { type: 'reglages' } : { type: 'tiroir', code: b.dataset.code };
     choisie = null; $('cherche').value = ''; $('rubriques').classList.remove('ouvert'); $('appli').classList.remove('voir-detail');
     return tout();
   }
@@ -822,6 +864,7 @@ document.addEventListener('click', async e => {
     case 'j-avant': return peutQuitter() && decalerJour(-1);
     case 'j-apres': return peutQuitter() && decalerJour(1);
     case 'j-auj': if (peutQuitter()) { jour = aujourdhui(); afficherJournal(); } return;
+    case 'sauvegarder': return telechargerSauvegarde();
     case 'nouveau-groupe': return nouveauGroupe(tiroir(vue.code), () => afficherSans());
     case 'envoyer': return fenetreEnvoi([f]);
     case 'r-supprimer': return $('reglage').supprimer();
@@ -876,6 +919,7 @@ document.addEventListener('change', e => {
     return;
   }
   if (e.target.classList.contains('cache-date') && e.target.value) { e.target.closest('.avec-date').querySelector('[data-date]').value = afficheDate(e.target.value); modifie = true; return; }
+  if (e.target.id === 'import' && e.target.files[0]) return importerFichier(e.target.files[0]);
   if (e.target.id === 'doc' && e.target.files[0]) return lireDocument(e.target.files[0]);
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
   if (e.target.id === 'j-date' && e.target.value) {
