@@ -4,7 +4,7 @@
 body{margin:0;background:var(--fond);color:var(--encre);font:14px/1.4 system-ui,"Segoe UI",Roboto,sans-serif}
 button{font:inherit;cursor:pointer;border:0;border-radius:10px;padding:5px 12px;background:var(--bleu);color:#fff;min-height:32px;border-radius:8px}
 button.second{background:var(--bleu-clair);color:#1E3A8A}
-button.danger{background:#FEE2E2;color:var(--rouge)}
+button.danger{background:#E3EAF3;color:#3B4A63}
 button.icone{background:none;color:#1E3A8A;font-size:20px;padding:6px 10px}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #93C5FD;outline-offset:1px}
 input,textarea,select{font:inherit;width:100%;padding:6px 10px;border:1px solid #BFD4EA;border-radius:10px;background:#fff;color:var(--encre)}
@@ -149,3 +149,5 @@ select{width:auto}
   .etat{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.choix-sort{display:flex;gap:8px;align-items:center;padding:5px 0}.choix-sort input{width:18px;height:18px;margin:0;flex:none}.apercu{pointer-events:none}.apercu .carte{max-width:420px}

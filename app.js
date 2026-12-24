@@ -1,7 +1,7 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=26';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=27';
 import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js';
 
 const $ = id => document.getElementById(id);
@@ -97,7 +97,24 @@ const nomEspace = t => t.nom + (duMagasin(t.code) ? ' · ' + MAGASIN : '');
 const jumelle = code => blocs().some(b => b.boutons.some(x => x.code === 'YR_DOSSIER') || b.code === 'YR_DOSSIER')
   ? { DOSSIER: 'YR_DOSSIER', TACHE: 'YR_TACHE', YR_DOSSIER: 'DOSSIER', YR_TACHE: 'TACHE' }[code] : null;
 const tiroirVide = code => ({ code, nom: code, icone: '📄', couleur: '#60A5FA', champs: [], libelleContenu: 'Notes' });
-const fiches = () => [...els.entries()].filter(([k]) => k.startsWith('f:')).map(([, o]) => o);
+const toutesFiches = () => [...els.entries()].filter(([k]) => k.startsWith('f:')).map(([, o]) => o);
+const fiches = () => toutesFiches().filter(f => f.tiroir !== 'CORBEILLE');
+// Corbeille (mêmes règles que data/Corbeille.kt) : la fiche change de tiroir pendant 30 jours ; le téléphone efface ensuite.
+const JOURS_CORBEILLE = 30;
+const corbeille = () => toutesFiches().filter(f => f.tiroir === 'CORBEILLE').sort((a, b) => b.champs._jete - a.champs._jete);
+const dansCorbeille = () => corbeille().filter(f => !f.champs._avec);
+async function jeter(l) {
+  const q = Date.now(), un = (f, avec) => ['f:' + f.u, { ...f, tiroir: 'CORBEILLE', modifieLe: q, champs: { ...f.champs, _de: f.tiroir, _jete: String(q), ...(avec ? { _avec: avec } : {}) } }];
+  await sauver(l.filter(f => !recue(f)).flatMap(f => [...enfants(f.u).filter(x => !recue(x)).map(x => un(x, f.u)), un(f)]));
+}
+async function restaurer(f) {
+  const toutes = corbeille(), l = new Map();
+  const ajouter = x => { l.set(x.u, x); toutes.filter(y => y.champs._avec === x.u).forEach(y => l.set(y.u, y)); };
+  ajouter(f);
+  const parent = toutes.find(x => x.u === f.parent); if (parent) ajouter(parent);      // une sous-fiche seule ne se verrait pas
+  await sauver([...l.values()].map(x => { const { _de, _jete, _avec, ...champs } = x.champs; return ['f:' + x.u, { ...x, tiroir: _de || 'NOTE', champs, modifieLe: Date.now() }]; }));
+}
+const effacer = l => sauver([...new Set(l.flatMap(f => [f.u, ...toutesFiches().filter(x => x.parent === f.u).map(x => x.u)]))].map(u => ['f:' + u, null]));
 const lireDate = v => { if (/^\d{8}$/.test((v || '').trim())) v = masque(v); const m = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/.exec(v || '') || /(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); if (!m) return 0; return m[1].length === 4 ? +(m[1] + m[2] + m[3]) : +(m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0')); };
 // Ajoute les barres pendant la frappe : 26052026 → 26/05/2026.
 const masque = v => { const c = v.replace(/\D/g, '').slice(0, 8); return [c.slice(0, 2), c.slice(2, 4), c.slice(4)].filter(Boolean).join('/'); };
@@ -175,19 +192,21 @@ function ranger(liste, champ, premiers = [], vides = []) {
 }
 const avatar = (f, grand = '') => { const a = f.champs?.avatar;
   return `<span class="avatar ${grand}">${a && /^[A-Za-z0-9+/=]+$/.test(a) ? `<img alt="" src="data:image/jpeg;base64,${a}">` : esc((f.titre || '?')[0])}</span>`; };
-const nomLigne = (f, t) => (t.champLigne && f.champs?.[t.champLigne]) || f.titre || 'Sans titre';
+// 1re ligne : toujours le titre tapé. 2e ligne : titulaire et numéro, s'ils ne sont pas déjà dans le titre, sinon un résumé.
+const nomLigne = (f, t) => (f.titre !== 'Sans titre' && f.titre) || (t.champLigne && f.champs?.[t.champLigne]) || 'Sans titre';
+const secondeLigne = (f, t, sur = '') => { const c = f.champs || {}, nom = nomLigne(f, t).toLowerCase();
+  return [...new Set([sur, c[t.champLigne], c[t.champCopie]].map(x => (x || '').trim()))].filter(x => x && !nom.includes(x.toLowerCase())).join(' · ') || resume(f, t); };
 const tri = (a, b) => (b.epingle - a.epingle) || ((a.ordre || 0) - (b.ordre || 0)) || a.titre.localeCompare(b.titre, 'fr', { sensitivity: 'base' });
 
 const nbNotes = f => { const n = enfants(f.u).filter(e => e.tiroir === 'PORTRAIT').length; return `${n} note${n > 1 ? 's' : ''}`; };
 
 function resume(f, t) {
-  const c = f.champs || {}, nom = nomLigne(f, t);
+  const c = f.champs || {};
   if (t.code === 'BUDGET') return [c.montant && euros(nombreFr(c.montant)), c.epargne && `déjà ${c.epargne} €`, c.categorie, c.date && afficheDate(c.date), c.jour && `le ${c.jour} du mois`, c.frequence === 'Une fois par an' && c.frequence, c.payepar].filter(Boolean).join(' · ');
   if (t.code === 'ECHANGE') return [c.interlocuteur, c.duree, (f.contenu || '').split('\n').find(l => l.trim())].filter(Boolean).join(' · ');
   if (modele(t.code) === 'DOSSIER') return [c.organisme, c.etape && 'à faire : ' + c.etape, c.relance && `relancer ${c.moyen ? 'par ' + c.moyen.toLowerCase() + ' ' : ''}le ${afficheDate(c.relance)}`].filter(Boolean).join(' · ');
   const parts = t.champs.filter(x => x.cle !== t.champCopie && x.cle !== t.champGroupe && x.cle !== t.champLigne && c[x.cle])
     .slice(0, 3).map(x => valeur(x, c[x.cle]));
-  if (nom !== f.titre && f.titre) parts.unshift(f.titre);
   if (t.code === 'ENFANT') return [afficheDate(c.naissance), nbNotes(f)].filter(Boolean).join(' · ');
   const premiere = (f.contenu || '').split('\n').find(l => l.trim() && !l.includes('|'));
   if (premiere) parts.push(premiere.trim());
@@ -219,7 +238,17 @@ function rubriques() {
     html += `<section class="menu" style="--c:${esc(couleurChoisie('c:' + b.code) || DOUCES[b.code] || b.couleur)}"><div class="bande">${b.groupe ? titre : `<button class="tete" data-code="${esc(b.code)}">${titre}<span class="n">Ouvrir ›</span></button>`}${crayon(b)}</div>
       <div class="dedans">${b.boutons.map(bouton).join('')}</div></section>`;
   }
+  const n = dansCorbeille().length;
+  if (n || vue.type === 'corbeille') html += `<div class="seuls"><div class="entree"><button data-code="CORBEILLE" class="${vue.type === 'corbeille' ? 'actif' : ''}"><span>🗑️</span><span class="nom">Corbeille</span><span class="n">${n || ''}</span></button></div></div>`;
   $('rubriques').innerHTML = html;
+}
+
+function afficherCorbeille() {
+  const l = dansCorbeille(), reste = f => Math.max(0, JOURS_CORBEILLE - Math.floor((Date.now() - f.champs._jete) / 86400000));
+  $('liste').innerHTML = `<div class="titre-liste"><h2>🗑️ Corbeille</h2>${l.length ? '<button class="second" id="vider-corbeille">Vider</button>' : ''}</div>
+    <p class="note-info">${l.length ? `Une fiche supprimée reste ici ${JOURS_CORBEILLE} jours, puis s'efface toute seule.` : 'La corbeille est vide.'}</p>` +
+    l.map(f => { const t = tiroir(f.champs._de); return `<div class="carte"><div class="ligne"><div class="txt"><div class="t">${esc(nomLigne(f, t))}</div><div class="det">${esc(t.icone)} ${esc(nomEspace(t))} · encore ${reste(f)} j</div></div>
+      <button class="second" data-restaurer="${esc(f.u)}">Restaurer</button><button class="second" data-effacer="${esc(f.u)}" title="Effacer pour de bon">Effacer</button></div></div>`; }).join('');
 }
 
 // ---------- Budget (mêmes calculs que data/Budget.kt, repris de Foyer Mazouz) ----------
@@ -255,7 +284,7 @@ function details(f, t) {
 // Une fiche = une carte blanche : flèche à gauche pour déplier, titre en gras, une ligne utile, Copier à droite.
 function ligneHtml(f, t, sur = '') {
   const c = f.champs || {}, nom = nomLigne(f, t), val = t.champCopie ? c[t.champCopie] : '', ouvert = deplies.has(f.u);
-  const seconde = sur || (val && val !== nom ? val : resume(f, t));
+  const seconde = secondeLigne(f, t, sur);
   const coche = modele(t.code) === 'TACHE' ? `<input type="checkbox" class="coche" data-cocher="${esc(f.u)}" ${c.fait ? 'checked' : ''} ${recue(f) ? 'disabled' : ''} aria-label="Fait : ${esc(nom)}">` : '';
   const teinte = teinteOk(c.teinte);
   return `<div class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${modele(t.code) === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
@@ -271,7 +300,7 @@ function blocGroupe(t, nom, cle, couleur, l, contenu, sous = false) {
   const ferme = replies(t.code).includes(cle);
   return `<section class="groupe ${sous ? 'sous' : ''}" style="--c:${couleur}"><div class="bande">
     <button class="tete" data-groupe="${esc(cle)}" aria-expanded="${!ferme}"><span class="f">${ferme ? '›' : '⌄'}</span><span class="nom">${esc(nom)}</span><span class="n">${l.length}</span></button>
-    ${l.length ? `<button class="crayon" data-envoyer="${esc(cle)}" title="Envoyer le groupe (WhatsApp, mail…)" aria-label="Envoyer le groupe ${esc(nom)}">📤</button>` : ''}<button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom et couleur du groupe" aria-label="Nom et couleur de ${esc(nom)}">✎</button>${archives ? '' : `<button class="plus-fiche" data-ajout="${esc(cle)}">+ Fiche</button>`}</div>
+    ${l.length ? `<button class="crayon" data-envoyer="${esc(cle)}" title="Envoyer le groupe (WhatsApp, mail…)" aria-label="Envoyer le groupe ${esc(nom)}">📤</button>` : ''}<button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom, couleur ou suppression du groupe" aria-label="Nom, couleur ou suppression de ${esc(nom)}">✎</button>${archives ? '' : `<button class="plus-fiche" data-ajout="${esc(cle)}">+ Fiche</button>`}</div>
     ${ferme ? '' : `<div class="dedans">${contenu()}</div>`}</section>`;
 }
 // Groupes repliés : retenus sur ce PC ; au départ, tout est replié dans les longues listes (comme sur le téléphone).
@@ -297,6 +326,7 @@ function afficherListe() {
   }
   if (vue.type === 'journal') { afficherJournal(); return; }
   if (vue.type === 'bilan') { afficherBilan(); return; }
+  if (vue.type === 'corbeille') { afficherCorbeille(); return; }
   if (modele(vue.code) === 'APPELS') {
     const mag = duMagasin(vue.code), ici = f => { const p = els.get('f:' + f.parent); return p ? duMagasin(p.tiroir) === mag : !mag; };
     const te = tiroir('ECHANGE'), l = fiches().filter(f => f.tiroir === 'ECHANGE' && ici(f) && (f.champs?.nature || '').toLowerCase() === 'appel').sort(parDateEchange);
@@ -390,7 +420,7 @@ function contenuHtml(txt) {
 function afficherDetail() {
   const d = $('detail');
   const f = choisie && els.get('f:' + choisie);
-  if (!f) { d.innerHTML = vue.type !== 'tiroir' ? '' : '<p class="vide">Choisis une fiche à gauche.</p>'; return; }
+  if (!f || f.tiroir === 'CORBEILLE') { d.innerHTML = vue.type !== 'tiroir' ? '' : '<p class="vide">Choisis une fiche à gauche.</p>'; return; }
   const t = tiroir(f.tiroir);
   if (edition) { d.innerHTML = formulaire(f, t); return; }
   const c = f.champs || {};
@@ -443,11 +473,18 @@ const teinteLue = form => form.querySelector('input[name=teinte]:checked')?.valu
 const champDate = (id, v) => `<span class="avec-date"><input id="${id}" value="${v}" data-date placeholder="jj/mm/aaaa" inputmode="numeric" maxlength="10">
   <button type="button" class="second" data-auj title="Mettre la date d'aujourd'hui">Auj.</button><button type="button" class="second" data-calendrier title="Choisir dans le calendrier" aria-label="Choisir dans le calendrier">📅</button><input type="date" class="cache-date" tabindex="-1" aria-hidden="true"></span>`;
 // Petite fenêtre « Nom et couleur » d'un menu, d'un sous-menu ou d'un groupe.
-function fenetreReglage(titre, nom, couleur, valider, supprimer = null) {
+function fenetreReglage(titre, nom, couleur, valider, supprimer = null, libelle = 'Nom') {
   const d = $('reglage');
-  d.innerHTML = `<form class="form" id="f-reglage"><h2>${esc(titre)}</h2>${nom === null ? '' : `<label class="large">Nom<input id="r-nom" value="${esc(nom)}" required></label>`}
-    <div class="large">${palette(couleur)}</div><div class="boutons"><button type="submit">Enregistrer</button><button type="button" class="second" id="r-annuler">Annuler</button>${supprimer ? '<button type="button" class="danger" id="r-supprimer">Supprimer ce groupe vide</button>' : ''}</div></form>`;
+  d.innerHTML = `<form class="form" id="f-reglage"><h2>${esc(titre)}</h2>${nom === null ? '' : `<label class="large">${libelle}<input id="r-nom" value="${esc(nom)}" required></label>`}
+    <div class="large">${palette(couleur)}</div><div class="boutons"><button type="submit">Enregistrer</button><button type="button" class="second" id="r-annuler">Annuler</button>${supprimer ? '<button type="button" class="danger" id="r-supprimer">Supprimer le groupe…</button>' : ''}</div></form>`;
   d.valider = valider; d.supprimer = supprimer; d.showModal();
+}
+// Toute suppression passe par cette fenêtre : elle nomme ce qui part, et « Annuler » est le bouton mis en avant.
+function confirmer(titre, texte, bouton, faire, choix = '') {
+  const d = $('reglage'); if (d.open) d.close();
+  d.innerHTML = `<div class="envoi"><h2>${esc(titre)}</h2>${texte ? `<p>${esc(texte)}</p>` : ''}${choix}
+    <div class="boutons"><button type="button" id="r-annuler">Annuler</button><button type="button" class="danger" id="r-confirmer">${esc(bouton)}</button></div></div>`;
+  d.confirme = faire; d.showModal();
 }
 function reglerMenu(code) {
   const b = blocs().flatMap(x => [x, ...x.boutons]).find(x => x.code === code), avant = couleurChoisie('c:' + code);
@@ -470,8 +507,20 @@ function reglerGroupe({ renommer: ancien, champ, dans }) {
     }
     if (c !== avant) l[debut + neuf] = c;
     await poserChoix(l); afficherSans();
-  }, !dans && choix(`v:${t.code}/${ancien}`) && !fiches().some(f => f.tiroir === t.code && !f.parent && nomGroupe(f.champs?.[champ]) === ancien)
-    ? async () => { await poserChoix({ [`v:${t.code}/${ancien}`]: '', [debut + ancien]: '' }); afficherSans(); } : null);
+  }, ancien === 'Autres' ? null : () => supprimerGroupe(t, ancien, champ, dans), 'Nom du groupe');
+}
+// Les fiches restent (dans « Autres »), sauf choix contraire ; archives comprises, sinon le groupe reviendrait avec elles.
+function supprimerGroupe(t, nom, champ, dans) {
+  const l = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === nom && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
+  confirmer(`Supprimer le groupe « ${nom} » ?`, l.length ? '' : "Il est vide : aucune fiche n'est touchée.", 'Supprimer le groupe', async () => {
+    if ($('reglage').querySelector('input[name=sort]:checked')?.value === 'jeter') await jeter(l);
+    else if (l.length) await sauver(l.map(f => { const champs = { ...f.champs }; delete champs[champ]; return ['f:' + f.u, { ...f, champs, modifieLe: Date.now() }]; }));
+    const cle = `g:${t.code}/${dans ? dans + '/' : ''}${nom}`, r = {};
+    for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === cle || k.startsWith(cle + '/') || (!dans && k === `v:${t.code}/${nom}`))) r[k] = '';
+    await poserChoix(r); toast('Groupe supprimé'); rubriques(); afficherSans();
+  }, l.length ? `<label class="choix-sort"><input type="radio" name="sort" value="garder" checked> Garder les fiches (${l.length}) : elles vont dans « Autres »</label>
+    <label class="choix-sort"><input type="radio" name="sort" value="jeter"> Mettre aussi les fiches (${l.length}) à la corbeille</label>
+    <p class="note-info">Les fiches archivées sont comptées. La corbeille garde tout ${JOURS_CORBEILLE} jours.</p>` : '');
 }
 function nouveauGroupe(t, fait) {
   fenetreReglage('Nouveau groupe', '', '', async (nom, c) => {
@@ -479,7 +528,7 @@ function nouveauGroupe(t, fait) {
     if (n === 'Autres') return;
     await poserChoix({ [`v:${t.code}/${n}`]: '1', ...(c ? { [`g:${t.code}/${n}`]: c } : {}) });
     fait(n);
-  });
+  }, null, 'Nom du groupe');
 }
 // « Ranger dans » : les groupes en pastilles, un clic suffit.
 const nomsGroupes = (t, actuel) => { const vus = new Map();
@@ -523,9 +572,22 @@ async function envoyer(par) {
   d.close(); if (long) toast('Texte long : il est copié, colle-le dans le message (Ctrl+V)');
 }
 
+// La carte telle qu'elle sera dans la liste, redessinée à chaque frappe.
+const carteApercu = (f, t) => { const s = secondeLigne(f, t); return `<div class="carte"><div class="ligne"><div class="txt"><div class="t">${esc(nomLigne(f, t))}</div>${s ? `<div class="det">${esc(s)}</div>` : ''}</div></div></div>`; };
+function majApercu() { if (!$('apercu')) return; const base = nouvelle || els.get('f:' + choisie), t = tiroir(base.tiroir); $('apercu').innerHTML = carteApercu(lireFormulaire(base, t), t); }
+function lireFormulaire(base, t) {
+  const champs = { ...(base.champs || {}) };
+  t.champs.forEach(x => { const brut = $('c-' + x.cle).value.trim(), v = x.type === 'DATE' ? afficheDate(brut) : brut; if (v) champs[x.cle] = v; else delete champs[x.cle]; });
+  let titre = $('c--titre').value.trim();
+  if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
+  if (!titre && base.tiroir === 'BUDGET') titre = champs.magasin || champs.categorie || 'Sans titre';
+  return { ...base, titre, contenu: $('c--contenu').value, champs };
+}
+
 function formulaire(f, t) {
-  const c = f.champs || {};
+  const c = f.champs || {}, apercu = `<div class="large apercu"><span class="note-info">Aperçu dans la liste</span><div id="apercu">${carteApercu(f, t)}</div></div>`;
   const champ = x => {
+    const place = x.cle === t.champLigne || x.cle === t.champCopie ? ' · 2e ligne' : '';
     const v = esc(valeur(x, c[x.cle] || '')), id = 'c-' + x.cle;
     const opts = OPTIONS[modele(t.code) + '.' + x.cle] || (x.cle === t.champGroupe || x.cle === t.champSousGroupe ? [...new Set(fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[x.cle] || '').trim()).filter(Boolean))].sort() : null);
     const input = x.type === 'LONG' ? `<textarea id="${id}" style="min-height:90px">${v}</textarea>`
@@ -533,14 +595,15 @@ function formulaire(f, t) {
       : modele(t.code) === 'DOSSIER' && x.cle === 'moyen' ? `<select id="${id}">${['', ...MOYENS, ...(c.moyen && !MOYENS.includes(c.moyen) ? [c.moyen] : [])].map(o => `<option ${o === (c.moyen || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
       : `<input id="${id}" value="${v}" ${opts ? `list="l-${x.cle}"` : ''} ${x.type === 'NOMBRE' ? 'inputmode="decimal"' : ''}>` +
         (opts ? `<datalist id="l-${x.cle}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '');
-    return `<label class="${x.type === 'LONG' ? 'large' : ''}">${esc(x.libelle)}${input}</label>`;
+    return `<label class="${x.type === 'LONG' ? 'large' : ''}">${esc(x.libelle)}${place}${input}</label>`;
   };
   if (t.simple ?? (!t.enfantDe && !['VEHICULE', 'ENFANT'].includes(t.code))) {      // une page : groupe, titre, essentiel, texte, puis le reste replié
     const g = t.champs.find(x => x.cle === t.champGroupe), essentiels = (t.principaux || t.champs.filter(x => x !== g).slice(0, 4).map(x => x.cle)).map(k => t.champs.find(x => x.cle === k)).filter(Boolean);
     return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
     ${boutonLire(t)}
-    ${g ? `<div class="large"><span class="note-info">Ranger dans</span><div class="pilules" id="pastilles">${pastillesGroupes(t, (c[g.cle] || '').trim())}</div><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
-    <label class="large">Titre<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'BUDGET' ? 'placeholder="Vide = nom du magasin"' : 'required'}></label>
+    ${g ? `<div class="large"><span class="note-info">Nom du groupe (où ranger la fiche)</span><div class="pilules" id="pastilles">${pastillesGroupes(t, (c[g.cle] || '').trim())}</div><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
+    ${apercu}
+    <label class="large">Titre de la fiche (1re ligne)<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'BUDGET' ? 'placeholder="Vide = nom du magasin"' : 'required'}></label>
     ${essentiels.map(champ).join('')}
     <label class="large">${t.code === 'NOTE' ? 'Ma note' : esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
     <details class="large options" ${f.titre ? 'open' : ''}><summary>Plus d'options</summary><div class="form">
@@ -551,7 +614,8 @@ function formulaire(f, t) {
   }
   return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
     ${boutonLire(t)}
-    <label class="large">Titre${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
+    ${apercu}
+    <label class="large">Titre de la fiche (1re ligne)${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
     ${t.champs.map(champ).join('')}
     <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
     <label class="large">${esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
@@ -590,7 +654,7 @@ function remplirDepuisLecture() {
   if (titre) $('c--titre').value = titre;
   if (note.length) $('c--contenu').value = [$('c--contenu').value.trim(), ...note].filter(Boolean).join('\n');
   const o = document.querySelector('#f-fiche details.options'); if (o) o.open = true;
-  modifie = true; toast('Rempli : vérifie, puis « Enregistrer »');
+  majApercu(); modifie = true; toast('Rempli : vérifie, puis « Enregistrer »');
 }
 
 // ---------- Journal ----------
@@ -676,6 +740,8 @@ document.addEventListener('click', async e => {
     const t = tiroir(vue.code), [g, ...s] = b.dataset.envoyer.split('/'), sous = s.join('/');
     return fenetreEnvoi(fiches().filter(f => f.tiroir === t.code && !f.parent && garder(f) && archivee(f) === archives && nomGroupe(f.champs?.[t.champGroupe]) === g && (!sous || nomGroupe(f.champs?.[t.champSousGroupe]) === sous)).sort(tri), sous || g);
   }
+  if (b.dataset.restaurer) { await restaurer(els.get('f:' + b.dataset.restaurer)); toast('Fiche restaurée'); return tout(); }
+  if (b.dataset.effacer) { const x = els.get('f:' + b.dataset.effacer); return confirmer(`Effacer « ${x.titre || 'Sans titre'} » pour de bon ?`, 'Impossible à récupérer ensuite, photos comprises.', 'Effacer pour de bon', async () => { await effacer([x]); tout(); }); }
   if (b.dataset.par) return envoyer(b.dataset.par);
   if (b.dataset.brouillon) { jour = b.dataset.brouillon; return afficherJournal(); }
   if (b.dataset.moisBudget) { const n = Math.floor(moisVu() / 100) * 12 + moisVu() % 100 - 1 + +b.dataset.moisBudget; moisBudget = Math.floor(n / 12) * 100 + n % 12 + 1; return afficherSans(); }
@@ -700,7 +766,7 @@ document.addEventListener('click', async e => {
   if (b.closest('#rubriques') && b.dataset.code) {
     if (!peutQuitter()) return;
     edition = false; nouvelle = null; archives = false; filtre = ''; deplies.clear();
-    vue = b.dataset.code === 'JOURNAL' ? { type: 'journal' } : b.dataset.code === 'BILAN' ? { type: 'bilan' } : { type: 'tiroir', code: b.dataset.code };
+    vue = b.dataset.code === 'JOURNAL' ? { type: 'journal' } : b.dataset.code === 'BILAN' ? { type: 'bilan' } : b.dataset.code === 'CORBEILLE' ? { type: 'corbeille' } : { type: 'tiroir', code: b.dataset.code };
     choisie = null; $('cherche').value = ''; $('rubriques').classList.remove('ouvert'); $('appli').classList.remove('voir-detail');
     return tout();
   }
@@ -724,7 +790,7 @@ document.addEventListener('click', async e => {
       nouvelle = n; choisie = null; edition = true; $('appli').classList.add('voir-detail'); $('detail').innerHTML = formulaire(n, tiroir(n.tiroir)); return;
     }
     case 'modifier': edition = true; nouvelle = null; return afficherDetail();
-    case 'annuler': edition = false; nouvelle = null; modifie = false; if (!choisie) $('appli').classList.remove('voir-detail'); return afficherDetail();
+    case 'annuler': if (!peutQuitter()) return; edition = false; nouvelle = null; modifie = false; if (!choisie) $('appli').classList.remove('voir-detail'); return afficherDetail();
     case 'famille': {
       const oui = !partagee(f), m = meta();
       await sauver([['f:' + f.u, { ...f, champs: { ...f.champs, partage: oui ? 'oui' : 'non' }, modifieLe: Date.now() }]]);
@@ -747,24 +813,26 @@ document.addEventListener('click', async e => {
       const t = tiroir(f.tiroir);
       return copier([f.titre, ...t.champs.filter(x => f.champs?.[x.cle]).map(x => `${x.libelle} : ${valeur(x, f.champs[x.cle])}`), f.contenu?.trim()].filter(Boolean).join('\n'));
     }
-    case 'supprimer':
-      if (b.dataset.ok !== '1') { b.dataset.ok = '1'; b.textContent = 'Confirmer la suppression'; return; }
-      await sauver([['f:' + f.u, null], ...enfants(f.u).map(x => ['f:' + x.u, null])]);
-      choisie = f.parent || null; return tout();
+    case 'supprimer': { const n = enfants(f.u).length;
+      return confirmer(`Supprimer « ${f.titre || 'Sans titre'} » ?`, `Elle va à la corbeille${n ? ` avec ses ${n} sous-fiche(s)` : ''} : tu peux la restaurer pendant ${JOURS_CORBEILLE} jours.`, 'Supprimer', async () => {
+        await jeter([f]); choisie = f.parent || null; if (!choisie) $('appli').classList.remove('voir-detail'); tout(); toast('Mise à la corbeille'); }); }
+    case 'vider-corbeille': { const l = dansCorbeille(); return confirmer(`Vider la corbeille (${l.length} fiche${l.length > 1 ? 's' : ''}) ?`, 'Impossible à récupérer ensuite, photos comprises.', 'Effacer pour de bon', async () => { await effacer(l); tout(); }); }
+    case 'r-confirmer': { const d = $('reglage'); b.disabled = true; try { await d.confirme(); } finally { d.close(); } return; }
     case 'recap': return copier(recap(f)).then(() => toast('Récapitulatif copié'));
     case 'j-avant': return peutQuitter() && decalerJour(-1);
     case 'j-apres': return peutQuitter() && decalerJour(1);
     case 'j-auj': if (peutQuitter()) { jour = aujourdhui(); afficherJournal(); } return;
     case 'nouveau-groupe': return nouveauGroupe(tiroir(vue.code), () => afficherSans());
     case 'envoyer': return fenetreEnvoi([f]);
-    case 'r-supprimer': await $('reglage').supprimer(); $('reglage').close(); return toast('Groupe supprimé');
+    case 'r-supprimer': return $('reglage').supprimer();
     case 'r-annuler': return $('reglage').close();
-    case 'j-effacer': delete brouillons[jour]; await retenirBrouillons(); return afficherJournal();
+    case 'j-effacer': return confirmer(`Effacer le brouillon du ${jour.split('-').reverse().join('/')} ?`, 'Ce que tu as tapé et pas encore enregistré sera perdu.', 'Effacer', async () => { delete brouillons[jour]; await retenirBrouillons(); afficherJournal(); });
     case 'detail-budget': detailBudget = !detailBudget; return afficherSans();
     case 'doc-remplir': return remplirDepuisLecture();
     case 'j-enregistrer': {
       const j = els.get('j:' + jour) || { t: 'jour', u: jour, date: jour, libelles: '', note: '' };
-      const d = jour; await sauver([['j:' + d, { ...j, note: $('j-note').value }]]); delete brouillons[d]; await retenirBrouillons(); afficherJournal(); toast('Journée enregistrée'); return;
+      const d = jour, note = $('j-note').value, garder = async () => { await sauver([['j:' + d, { ...j, note }]]); delete brouillons[d]; await retenirBrouillons(); afficherJournal(); toast('Journée enregistrée'); };
+      return j.note.trim() && !note.trim() ? confirmer(`Vider la note du ${d.split('-').reverse().join('/')} ?`, "La note enregistrée sera effacée, dans l'appli et dans l'agenda.", 'Vider la note', garder) : garder();
     }
   }
   if (b.dataset.enfant) {
@@ -794,14 +862,9 @@ document.addEventListener('submit', async e => {
   }
   if (e.target.id !== 'f-fiche') return;
   const base = nouvelle || els.get('f:' + choisie);
-  const t = tiroir(base.tiroir), champs = { ...(base.champs || {}) };
-  t.champs.forEach(x => { const brut = $('c-' + x.cle).value.trim(), v = x.type === 'DATE' ? afficheDate(brut) : brut; if (v) champs[x.cle] = v; else delete champs[x.cle]; });
+  const t = tiroir(base.tiroir), o = { ...lireFormulaire(base, t), modifieLe: Date.now() }, champs = o.champs;
   const teinte = teinteLue(e.target); if (teinte) champs.teinte = teinte; else delete champs.teinte;
   if (modele(base.tiroir) === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
-  let titre = $('c--titre').value.trim();
-  if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
-  if (!titre && base.tiroir === 'BUDGET') titre = champs.magasin || champs.categorie || 'Sans titre';
-  const o = { ...base, titre, contenu: $('c--contenu').value, champs, modifieLe: Date.now() };
   await sauver([['f:' + o.u, o]]);
   choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && modele(o.tiroir) !== 'TACHE'; tout(); toast('Enregistré');
 });
@@ -834,7 +897,7 @@ document.addEventListener('input', e => {
     l.hidden = false; l.style.setProperty('--c', e.target.value); r.value = e.target.value.toUpperCase(); r.checked = true;
   }
   if (e.target.id === 'j-note') garderBrouillon();
-  if (e.target.closest('#f-fiche')) modifie = true;
+  if (e.target.closest('#f-fiche')) { modifie = true; majApercu(); }
   if (e.target.dataset.date !== undefined && !(e.inputType || '').startsWith('delete') && e.target.selectionEnd === e.target.value.length) e.target.value = masque(e.target.value);
 });
 window.addEventListener('beforeunload', e => { if (modifie) e.preventDefault(); });
