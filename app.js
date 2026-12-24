@@ -161,8 +161,10 @@ const DOUCES = { 'GR:enfants': '#8B78F6', 'GR:demarches': '#14B8A6', 'GR:argent'
 const couleurGroupe = i => FROIDES[i % FROIDES.length];
 const teinteGroupe = (t, nom, i) => couleurChoisie(`g:${t.code}/${nom}`) || couleurGroupe(i);
 const nomGroupe = v => { const n = (v || '').trim().split(' (')[0]; return n ? n[0].toUpperCase() + n.slice(1) : 'Autres'; };
-function ranger(liste, champ, premiers = []) {
-  const g = new Map();
+// Groupes créés avec « + Nouveau groupe » : gardés même vides (clé « v:TIROIR/Groupe », comme sur le téléphone).
+const groupesCrees = t => Object.entries(els.get(CHOIX)?.valeurs || {}).filter(([k, x]) => x.v && k.startsWith(`v:${t.code}/`)).map(([k]) => k.slice(t.code.length + 3));
+function ranger(liste, champ, premiers = [], vides = []) {
+  const g = new Map(vides.map(n => [n, []]));
   liste.forEach(f => { const n = nomGroupe(f.champs?.[champ]); g.set(n, [...(g.get(n) || []), f]); });
   const rang = n => { const i = premiers.indexOf(n); return i < 0 ? 99 : i; };
   return [...g].sort(([a], [b]) => rang(a) - rang(b) || (a === 'Autres') - (b === 'Autres') || (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
@@ -242,7 +244,7 @@ function blocGroupe(t, nom, cle, couleur, l, contenu, sous = false) {
   const ferme = replies(t.code).includes(cle);
   return `<section class="groupe ${sous ? 'sous' : ''}" style="--c:${couleur}"><div class="bande">
     <button class="tete" data-groupe="${esc(cle)}" aria-expanded="${!ferme}"><span class="f">${ferme ? '›' : '⌄'}</span><span class="nom">${esc(nom)}</span><span class="n">${l.length}</span></button>
-    <button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom et couleur du groupe" aria-label="Nom et couleur de ${esc(nom)}">✎</button></div>
+    ${l.length ? `<button class="crayon" data-envoyer="${esc(cle)}" title="Envoyer le groupe (WhatsApp, mail…)" aria-label="Envoyer le groupe ${esc(nom)}">📤</button>` : ''}<button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom et couleur du groupe" aria-label="Nom et couleur de ${esc(nom)}">✎</button>${archives ? '' : `<button class="plus-fiche" data-ajout="${esc(cle)}">+ Fiche</button>`}</div>
     ${ferme ? '' : `<div class="dedans">${contenu()}</div>`}</section>`;
 }
 // Groupes repliés : retenus sur ce PC ; au départ, tout est replié dans les longues listes (comme sur le téléphone).
@@ -286,14 +288,16 @@ function afficherListe() {
   let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(nomEspace(t))}</h2><button id="nouvelle">+ Ajouter</button></div>` +
     ongletsArchives(toutes.length - nArch, nArch, tache ? ['À faire', 'Faites'] : undefined) + filtreAuteur(brutes);
   if (t.code === 'ECOLE' && !archives) html += calendrierEcole(liste);
-  if (!liste.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
+  const vides = t.champGroupe && !archives && !filtre ? groupesCrees(t) : [];
+  if (!liste.length && !vides.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
   else {
-    const groupes = t.champGroupe ? ranger(liste, t.champGroupe, t.groupesEnPremier) : [];
+    const groupes = t.champGroupe ? ranger(liste, t.champGroupe, t.groupesEnPremier, vides) : [];
     if (!groupes.length || (groupes.length === 1 && groupes[0][0] === 'Autres')) html += liste.map(f => ligneHtml(f, t)).join('');
-    else html += groupes.map(([nom, l], i) => blocGroupe(t, nom, nom, teinteGroupe(t, nom, i), l, () => !t.champSousGroupe ? l.map(f => ligneHtml(f, t)).join('')
+    else html += groupes.map(([nom, l], i) => blocGroupe(t, nom, nom, teinteGroupe(t, nom, i), l, () => !l.length ? '<p class="note-info">Vide pour l\'instant : « + Fiche » pour en ajouter une.</p>' : !t.champSousGroupe ? l.map(f => ligneHtml(f, t)).join('')
       : ranger(l, t.champSousGroupe).map(([s, ls]) => s === 'Autres' ? ls.map(f => ligneHtml(f, t)).join('')
         : blocGroupe(t, s, nom + '/' + s, couleurChoisie(`g:${t.code}/${nom}/${s}`) || teinteGroupe(t, nom, i), ls, () => ls.map(f => ligneHtml(f, t)).join(''), true)).join(''))).join('');
   }
+  if (t.champGroupe && !archives) html += '<button class="second" id="nouveau-groupe">+ Nouveau groupe</button>';
   $('liste').innerHTML = html;
 }
 
@@ -372,7 +376,7 @@ function afficherDetail() {
     <h2>${t.code === 'ENFANT' ? avatar(f, 'grand') : esc(t.icone)} ${esc(f.titre || 'Sans titre')}${archivee(f) ? ` <span class="note-info">archivée le ${esc(c.archive)}</span>` : ''}</h2>
     <div class="actions">${filles.map(te => `<button data-enfant="${esc(te.code)}">+ ${filles.length > 1 ? esc(te.nom) : 'Ajouter'}</button>`).join('')}${recue(f) ? '' : `<button id="modifier" class="${filles.length ? 'second' : ''}">Modifier</button>`}
     ${t.code === 'ENFANT' && !recue(f) ? `<label class="bouton second">${c.avatar ? 'Changer la photo' : 'Ajouter sa photo'}<input type="file" id="photo" accept="image/*" hidden></label>` : ''}
-    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${modele(t.code) === 'TACHE' || recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}${!recue(f) && jumelle(t.code) ? `<button class="second" id="deplacer">${duMagasin(t.code) ? 'Remettre dans le perso' : 'Déplacer vers ' + MAGASIN}</button>` : ''}<button class="second" id="tout-copier">Tout copier</button>
+    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${modele(t.code) === 'TACHE' || recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}${!recue(f) && jumelle(t.code) ? `<button class="second" id="deplacer">${duMagasin(t.code) ? 'Remettre dans le perso' : 'Déplacer vers ' + MAGASIN}</button>` : ''}<button class="second" id="tout-copier">Tout copier</button><button class="second" id="envoyer">Envoyer…</button>
     ${matchMedia('(max-width:1000px)').matches ? '<button class="second" id="retour">‹ Retour</button>' : ''}${recue(f) ? '' : '<button class="danger" id="supprimer">Supprimer</button>'}</div>
     ${recue(f) ? `<p class="note-info">👤 Créée par ${esc(auteur(f))} le ${frDate(new Date(f.creeLe))}. Seule cette personne peut la modifier.</p>` : partagee(f) ? `<p class="note-info">👤 Créée par moi le ${frDate(new Date(f.creeLe))}. Partagée en famille.</p>` : ''}`;
   if (ongs.length > 1) html += `<div class="onglets">${ongs.map(o => `<button data-onglet="${esc(o)}" class="${o === onglet ? 'actif' : ''}">${esc(o)}</button>`).join('')}</div>`;
@@ -411,11 +415,11 @@ const teinteLue = form => form.querySelector('input[name=teinte]:checked')?.valu
 const champDate = (id, v) => `<span class="avec-date"><input id="${id}" value="${v}" data-date placeholder="jj/mm/aaaa" inputmode="numeric" maxlength="10">
   <button type="button" class="second" data-auj title="Mettre la date d'aujourd'hui">Auj.</button><button type="button" class="second" data-calendrier title="Choisir dans le calendrier" aria-label="Choisir dans le calendrier">📅</button><input type="date" class="cache-date" tabindex="-1" aria-hidden="true"></span>`;
 // Petite fenêtre « Nom et couleur » d'un menu, d'un sous-menu ou d'un groupe.
-function fenetreReglage(titre, nom, couleur, valider) {
+function fenetreReglage(titre, nom, couleur, valider, supprimer = null) {
   const d = $('reglage');
   d.innerHTML = `<form class="form" id="f-reglage"><h2>${esc(titre)}</h2>${nom === null ? '' : `<label class="large">Nom<input id="r-nom" value="${esc(nom)}" required></label>`}
-    <div class="large">${palette(couleur)}</div><div class="boutons"><button type="submit">Enregistrer</button><button type="button" class="second" id="r-annuler">Annuler</button></div></form>`;
-  d.valider = valider; d.showModal();
+    <div class="large">${palette(couleur)}</div><div class="boutons"><button type="submit">Enregistrer</button><button type="button" class="second" id="r-annuler">Annuler</button>${supprimer ? '<button type="button" class="danger" id="r-supprimer">Supprimer ce groupe vide</button>' : ''}</div></form>`;
+  d.valider = valider; d.supprimer = supprimer; d.showModal();
 }
 function reglerMenu(code) {
   const b = blocs().flatMap(x => [x, ...x.boutons]).find(x => x.code === code), avant = couleurChoisie('c:' + code);
@@ -432,12 +436,63 @@ function reglerGroupe({ renommer: ancien, champ, dans }) {
       const fs = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === ancien && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
       await sauver(fs.map(f => ['f:' + f.u, { ...f, champs: { ...f.champs, [champ]: nom }, modifieLe: Date.now() }]));
       for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === debut + ancien || k.startsWith(debut + ancien + '/'))) { l[debut + neuf + k.slice((debut + ancien).length)] = x.v; l[k] = ''; }
+      if (!dans && choix(`v:${t.code}/${ancien}`)) { l[`v:${t.code}/${neuf}`] = '1'; l[`v:${t.code}/${ancien}`] = ''; }
       const m = memoire('replies', {}), cle = n => (dans ? dans + '/' : '') + n;
       if (m[t.code]) { m[t.code] = m[t.code].map(x => x === cle(ancien) ? cle(neuf) : x); retenir('replies', m); }
     }
     if (c !== avant) l[debut + neuf] = c;
     await poserChoix(l); afficherSans();
+  }, !dans && choix(`v:${t.code}/${ancien}`) && !fiches().some(f => f.tiroir === t.code && !f.parent && nomGroupe(f.champs?.[champ]) === ancien)
+    ? async () => { await poserChoix({ [`v:${t.code}/${ancien}`]: '', [debut + ancien]: '' }); afficherSans(); } : null);
+}
+function nouveauGroupe(t, fait) {
+  fenetreReglage('Nouveau groupe', '', '', async (nom, c) => {
+    const n = nomGroupe(nom.replaceAll('/', '-'));
+    if (n === 'Autres') return;
+    await poserChoix({ [`v:${t.code}/${n}`]: '1', ...(c ? { [`g:${t.code}/${n}`]: c } : {}) });
+    fait(n);
   });
+}
+// « Ranger dans » : les groupes en pastilles, un clic suffit.
+const nomsGroupes = (t, actuel) => { const vus = new Map();
+  [...(OPTIONS[modele(t.code) + '.' + t.champGroupe] || []), ...(t.groupesEnPremier || []),
+    ...[...groupesCrees(t), ...fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[t.champGroupe] || '').trim())].filter(Boolean).sort((a, b) => a.localeCompare(b, 'fr')), actuel]
+    .filter(Boolean).forEach(n => vus.has(nomGroupe(n)) || vus.set(nomGroupe(n), n));
+  return [...vus]; };
+const pastillesGroupes = (t, actuel) => nomsGroupes(t, actuel).map(([n, brut]) => `<button type="button" class="pilule ${actuel && nomGroupe(actuel) === n ? 'on' : ''}" data-dans-groupe="${esc(brut)}">${esc(n)}</button>`).join('') +
+  '<button type="button" class="pilule" data-dans-nouveau>+ Nouveau groupe</button>';
+function rangerDans(t, brut) { $('c-' + t.champGroupe).value = brut; $('pastilles').innerHTML = pastillesGroupes(t, brut); modifie = true; }
+
+// ---------- Envoyer hors de l'appli (mêmes règles que ui/Envoi.kt) ----------
+const LIBELLE_SENSIBLE = /iban|\brib\b|\bbic\b|sécu|identifiant|indice|mot de passe|\bcode\b|matricule/i;
+const VALEUR_SENSIBLE = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}|\b[12] ?\d{2} ?\d{2} ?\d[\dAB](?: ?\d{3}){2}|mot de passe|carte d'identité n°|passeport n°/i;
+function fenetreEnvoi(l, groupe = null) {
+  const d = $('reglage'), lignes = l.flatMap((f, i) => { const t = tiroir(f.tiroir), c = f.champs || {}, titre = f.titre || nomLigne(f, t);
+    return [{ i, titre: true, texte: titre, sensible: VALEUR_SENSIBLE.test(titre) },
+      ...t.champs.filter(x => c[x.cle] && x.cle !== 'fichier').map(x => ({ i, texte: `${x.libelle.split(' (')[0]} : ${valeur(x, c[x.cle])}`,
+        sensible: LIBELLE_SENSIBLE.test(x.libelle) || VALEUR_SENSIBLE.test(c[x.cle]) || (t.code === 'PAPIER' && x.cle === 'numero') })),
+      ...(f.contenu || '').split('\n').filter(x => x.trim()).map(x => ({ i, texte: x.trim(), sensible: VALEUR_SENSIBLE.test(x) || LIBELLE_SENSIBLE.test(x) }))]; });
+  d.innerHTML = `<div class="envoi"><h2>${groupe ? `Envoyer « ${esc(groupe)} » (${l.length})` : 'Envoyer la fiche'}</h2>
+    <p class="note-info">Décoche ce que tu ne veux pas envoyer.${lignes.some(x => x.sensible) ? ' 🔒 = numéro sensible, décoché d\'avance.' : ''}</p>
+    <div class="lignes">${lignes.map((x, n) => `<label class="${x.titre ? 'titre' : ''}"><input type="checkbox" data-envoi="${n}" ${x.sensible ? '' : 'checked'}><span>${x.sensible ? '🔒 ' : ''}${esc(x.texte)}</span></label>`).join('')}</div>
+    <div class="boutons"><button type="button" data-par="whatsapp">WhatsApp</button><button type="button" data-par="mail">Mail</button><button type="button" class="second" data-par="copier">Copier</button>
+    ${navigator.share ? '<button type="button" class="second" data-par="autre">Autre…</button>' : ''}<button type="button" class="second" id="r-annuler">Annuler</button></div></div>`;
+  d.lignes = lignes; d.groupe = groupe; d.objet = groupe || lignes[0]?.texte || ''; d.showModal();
+}
+async function envoyer(par) {
+  const d = $('reglage'), gardees = d.lignes.filter((_, n) => d.querySelector(`[data-envoi="${n}"]`).checked);
+  if (!gardees.length) return toast('Rien de coché');
+  const blocs = [...new Set(gardees.map(x => x.i))].map(i => gardees.filter(x => x.i === i).map(x => (x.titre && d.groupe ? '• ' : '') + x.texte).join('\n'));
+  const texte = [d.groupe?.toUpperCase(), ...blocs].filter(Boolean).join('\n\n');
+  if (par === 'copier') { d.close(); return copier(texte); }
+  if (par === 'autre') { try { await navigator.share({ title: d.objet, text: texte }); d.close(); } catch { /* fermé sans envoyer */ } return; }
+  // Les adresses trop longues sont coupées par Windows : le texte est alors copié, à coller.
+  const long = encodeURIComponent(texte).length > (par === 'mail' ? 1800 : 6000);
+  if (long) { try { await navigator.clipboard.writeText(texte); } catch { return toast('Texte trop long : utilise « Copier »'); } }
+  const corps = encodeURIComponent(long ? '' : texte);
+  if (par === 'mail') location.href = `mailto:?subject=${encodeURIComponent(d.objet)}&body=${corps}`;
+  else window.open('https://wa.me/' + (long ? '' : '?text=' + corps), '_blank', 'noopener,noreferrer');
+  d.close(); if (long) toast('Texte long : il est copié, colle-le dans le message (Ctrl+V)');
 }
 
 function formulaire(f, t) {
@@ -452,6 +507,19 @@ function formulaire(f, t) {
         (opts ? `<datalist id="l-${x.cle}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '');
     return `<label class="${x.type === 'LONG' ? 'large' : ''}">${esc(x.libelle)}${input}</label>`;
   };
+  if (t.simple ?? (!t.enfantDe && !['VEHICULE', 'ENFANT'].includes(t.code))) {      // une page : groupe, titre, essentiel, texte, puis le reste replié
+    const g = t.champs.find(x => x.cle === t.champGroupe), essentiels = (t.principaux || t.champs.filter(x => x !== g).slice(0, 4).map(x => x.cle)).map(k => t.champs.find(x => x.cle === k)).filter(Boolean);
+    return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
+    ${g ? `<div class="large"><span class="note-info">Ranger dans</span><div class="pilules" id="pastilles">${pastillesGroupes(t, (c[g.cle] || '').trim())}</div><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
+    <label class="large">Titre<input id="c--titre" value="${esc(f.titre)}" required></label>
+    ${essentiels.map(champ).join('')}
+    <label class="large">${t.code === 'NOTE' ? 'Ma note' : esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
+    <details class="large options" ${f.titre ? 'open' : ''}><summary>Plus d'options</summary><div class="form">
+      ${t.champs.filter(x => x !== g && !essentiels.includes(x)).map(champ).join('')}
+      <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
+      <p class="note-info large">Astuce : une ligne « a | b | c » s'affiche en tableau.</p></div></details>
+    <div class="boutons collant"><button type="submit">Enregistrer</button><button type="button" class="second" id="annuler">Annuler</button></div></form>`;
+  }
   return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
     <label class="large">Titre${t.code === 'ECHANGE' ? ' (facultatif : « Appel n° 2 · date » sinon)' : ''}<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'ECHANGE' ? '' : 'required'}></label>
     ${t.champs.map(champ).join('')}
@@ -517,6 +585,20 @@ document.addEventListener('click', async e => {
   if (b.dataset.renommer) {
     return reglerGroupe(b.dataset);
   }
+  if (b.dataset.ajout !== undefined) {   // nouvelle fiche déjà rangée dans ce groupe
+    if (!peutQuitter()) return;
+    const t = tiroir(vue.code), [g, ...s] = b.dataset.ajout.split('/'), n = nouvelleFiche(vue.code);
+    if (g === 'Autres') delete n.champs[t.champGroupe]; else n.champs[t.champGroupe] = g;
+    if (s.length && t.champSousGroupe) n.champs[t.champSousGroupe] = s.join('/');
+    nouvelle = n; choisie = null; edition = true; $('appli').classList.add('voir-detail'); $('detail').innerHTML = formulaire(n, t); $('c--titre').focus(); return;
+  }
+  if (b.dataset.envoyer !== undefined) {
+    const t = tiroir(vue.code), [g, ...s] = b.dataset.envoyer.split('/'), sous = s.join('/');
+    return fenetreEnvoi(fiches().filter(f => f.tiroir === t.code && !f.parent && garder(f) && archivee(f) === archives && nomGroupe(f.champs?.[t.champGroupe]) === g && (!sous || nomGroupe(f.champs?.[t.champSousGroupe]) === sous)).sort(tri), sous || g);
+  }
+  if (b.dataset.par) return envoyer(b.dataset.par);
+  if (b.dataset.dansGroupe !== undefined) return rangerDans(tiroir((nouvelle || els.get('f:' + choisie)).tiroir), b.classList.contains('on') ? '' : b.dataset.dansGroupe);
+  if (b.dataset.dansNouveau !== undefined) { const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir); return nouveauGroupe(t, n => { rangerDans(t, n); if (vue.type === 'tiroir') afficherListe(); }); }
   if (b.dataset.menu) return reglerMenu(b.dataset.menu);
   if (b.dataset.auj !== undefined) { b.closest('.avec-date').querySelector('[data-date]').value = frDate(); modifie = true; return; }
   if (b.dataset.calendrier !== undefined) {
@@ -591,6 +673,9 @@ document.addEventListener('click', async e => {
     case 'j-avant': return peutQuitter() && decalerJour(-1);
     case 'j-apres': return peutQuitter() && decalerJour(1);
     case 'j-auj': if (peutQuitter()) { jour = aujourdhui(); afficherJournal(); } return;
+    case 'nouveau-groupe': return nouveauGroupe(tiroir(vue.code), () => afficherSans());
+    case 'envoyer': return fenetreEnvoi([f]);
+    case 'r-supprimer': await $('reglage').supprimer(); $('reglage').close(); return toast('Groupe supprimé');
     case 'r-annuler': return $('reglage').close();
     case 'j-enregistrer': {
       const j = els.get('j:' + jour) || { t: 'jour', u: jour, date: jour, libelles: '', note: '' };
@@ -636,6 +721,11 @@ document.addEventListener('submit', async e => {
 });
 
 document.addEventListener('change', e => {
+  if (e.target.dataset.envoi !== undefined) {      // le titre coche ou décoche toute sa fiche, sans recocher les numéros sensibles
+    const d = $('reglage'), x = d.lignes[+e.target.dataset.envoi];
+    if (x.titre) d.lignes.forEach((y, n) => { if (y.i === x.i && y !== x && !(e.target.checked && y.sensible)) d.querySelector(`[data-envoi="${n}"]`).checked = e.target.checked; });
+    return;
+  }
   if (e.target.classList.contains('cache-date') && e.target.value) { e.target.closest('.avec-date').querySelector('[data-date]').value = afficheDate(e.target.value); modifie = true; return; }
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
   if (e.target.id === 'j-date' && e.target.value) {
