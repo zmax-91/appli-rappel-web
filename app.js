@@ -1,10 +1,11 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=29';
-import { importer, sauvegarde } from './echange.js?v=29';
-import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=29';
-import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=30';
+import { importer, sauvegarde } from './echange.js?v=30';
+import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=30';
+import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=30';
+import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=30';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -54,7 +55,32 @@ async function ecrirePaquet(liste) {
   }
   const r = await fetch(`${API}${RACINE}:commit?key=${CLE_API}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ writes }) });
   if (!r.ok) throw new Error('enregistrement impossible (' + r.status + ')');
-  for (const [cle, o] of liste) o ? els.set(cle, o) : els.delete(cle);
+  for (const [cle, o] of liste) {
+    if (enCours && !enCours.avant.has(cle)) enCours.avant.set(cle, els.get(cle) ?? null);
+    o ? els.set(cle, o) : els.delete(cle);
+  }
+}
+
+// « Annuler la dernière manipulation » : chaque action garde l'état d'avant de ce qu'elle change (jusqu'à la fermeture de la page).
+const historique = []; let enCours = null;
+async function operation(libelle, faire, muet = false) {
+  if (enCours) return faire();          // déjà dans une action plus grande
+  enCours = { libelle, avant: new Map() };
+  try { return await faire(); } finally {
+    const o = enCours; enCours = null;
+    if (o.avant.size) { historique.push(o); if (historique.length > 20) historique.shift(); $('annuler-action').hidden = false; if (!muet) toast(libelle, true); }
+  }
+}
+async function annulerDerniere() {
+  const o = historique.at(-1); if (!o) return;
+  const l = [...o.avant].filter(([cle, a]) => a || cle === CHOIX).map(([cle, a]) => {
+    if (cle !== CHOIX) return [cle, cle.startsWith('f:') ? { ...a, modifieLe: Date.now() } : a];
+    const ici = els.get(CHOIX), valeurs = { ...ici.valeurs };      // chaque réglage revient avec une date neuve, sinon le téléphone garderait le sien
+    for (const k of Object.keys(valeurs)) { const v = a?.valeurs?.[k]?.v || ''; if (v !== (valeurs[k].v || '')) valeurs[k] = { v, q: Date.now() }; }
+    return [cle, { ...ici, valeurs }];
+  });
+  await sauver(l); historique.pop(); $('annuler-action').hidden = !historique.length;
+  tout(); toast('Annulé : ' + o.libelle);
 }
 
 async function charger() {
@@ -115,8 +141,10 @@ const JOURS_CORBEILLE = 30;
 const corbeille = () => toutesFiches().filter(f => f.tiroir === 'CORBEILLE').sort((a, b) => b.champs._jete - a.champs._jete);
 const dansCorbeille = () => corbeille().filter(f => !f.champs._avec);
 async function jeter(l) {
+  return operation(l.length === 1 ? `« ${l[0].titre || 'Sans titre'} » supprimée` : `${l.length} fiches supprimées`, async () => {
   const q = Date.now(), un = (f, avec) => ['f:' + f.u, { ...f, tiroir: 'CORBEILLE', modifieLe: q, champs: { ...f.champs, _de: f.tiroir, _jete: String(q), ...(avec ? { _avec: avec } : {}) } }];
   await sauver(l.filter(f => !recue(f)).flatMap(f => [...enfants(f.u).filter(x => !recue(x)).map(x => un(x, f.u)), un(f)]));
+  });
 }
 async function restaurer(f) {
   const toutes = corbeille(), l = new Map();
@@ -194,13 +222,42 @@ const couleurGroupe = i => FROIDES[i % FROIDES.length];
 const teinteGroupe = (t, nom, i) => couleurChoisie(`g:${t.code}/${nom}`) || couleurGroupe(i);
 const nomGroupe = v => { const n = (v || '').trim().split(' (')[0]; return n ? n[0].toUpperCase() + n.slice(1) : 'Autres'; };
 // Groupes créés avec « + Nouveau groupe » : gardés même vides (clé « v:TIROIR/Groupe », comme sur le téléphone).
-const groupesCrees = t => Object.entries(els.get(CHOIX)?.valeurs || {}).filter(([k, x]) => x.v && k.startsWith(`v:${t.code}/`)).map(([k]) => k.slice(t.code.length + 3));
-function ranger(liste, champ, premiers = [], vides = []) {
-  const g = new Map(vides.map(n => [n, []]));
-  liste.forEach(f => { const n = nomGroupe(f.champs?.[champ]); g.set(n, [...(g.get(n) || []), f]); });
-  const rang = n => { const i = premiers.indexOf(n); return i < 0 ? 99 : i; };
-  return [...g].sort(([a], [b]) => rang(a) - rang(b) || (a === 'Autres') - (b === 'Autres') || (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
+const groupesCrees = (t, dans = []) => { const debut = 'v:' + [t.code, ...dans].join('/') + '/';
+  return Object.entries(els.get(CHOIX)?.valeurs || {}).filter(([k, x]) => x.v && k.startsWith(debut)).map(([k]) => k.slice(debut.length)).filter(n => !n.includes('/')); };
+// Chemin d'une fiche : son groupe, le sous-groupe du modèle s'il y en a un (ex. le meuble), puis `_sous` (« A/B »). Comme Groupes dans ui/Tiroir.kt.
+const nomPropre = v => { const n = nomGroupe((v || '').replaceAll('/', '-')); return n === 'Autres' ? '' : n; };
+function cheminDe(t, c = {}) {
+  if (!t.champGroupe) return [];
+  const s = t.champSousGroupe ? nomGroupe(c[t.champSousGroupe]) : 'Autres';
+  return [nomGroupe(c[t.champGroupe]), ...(s === 'Autres' ? [] : [s]), ...(c._sous || '').split('/').filter(x => x.trim()).map(nomGroupe)];
 }
+function avecChemin(t, champs, chemin) {
+  const m = { ...champs }; let reste = chemin.slice(1);
+  if (nomGroupe(m[t.champGroupe]) !== chemin[0]) m[t.champGroupe] = chemin[0] === 'Autres' ? '' : chemin[0];
+  if (t.champSousGroupe) {
+    if (!reste.length) m[t.champSousGroupe] = ''; else if (nomGroupe(m[t.champSousGroupe]) !== reste[0]) m[t.champSousGroupe] = reste[0];
+    reste = reste.slice(1);
+  }
+  m._sous = reste.join('/');
+  for (const k of [t.champGroupe, t.champSousGroupe, '_sous']) if (k && !m[k]) delete m[k];
+  return m;
+}
+const commencePar = (c, p) => p.every((x, i) => c[i] === x);
+const ordreGroupes = (t, dans) => choix('o:' + [t.code, ...dans].join('/')).split('\n').filter(Boolean);
+/** Groupes et sous-groupes : { chemin, nom, fiches (en tout), directes, sous, rang, cree }. */
+function arbre(t, liste, vides, dans = [], l = liste.map(f => [f, cheminDe(t, f.champs)])) {
+  const crees = groupesCrees(t, dans), n0 = dans.length, pleins = new Map();
+  l.filter(([, c]) => c.length > n0).forEach(x => pleins.set(x[1][n0], [...(pleins.get(x[1][n0]) || []), x]));
+  const premiers = n0 ? [] : t.groupesEnPremier || [], rang = n => { const i = premiers.indexOf(n); return i < 0 ? 99 : i; };
+  const noms = [...new Set([...pleins.keys(), ...(vides ? crees : [])])].sort((a, b) => rang(a) - rang(b) || (a === 'Autres') - (b === 'Autres') || (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
+  const ordre = ordreGroupes(t, dans), place = n => { const i = ordre.indexOf(n); return i < 0 ? 999 : i; };
+  return noms.map((nom, i) => { const chemin = [...dans, nom], ici = pleins.get(nom) || [];      // la couleur suit le rang d'origine
+    return { chemin, nom, rang: i, cree: crees.includes(nom), fiches: ici.map(x => x[0]), directes: ici.filter(x => x[1].length === chemin.length).map(x => x[0]), sous: arbre(t, null, vides, chemin, ici) };
+  }).sort((a, b) => place(a.nom) - place(b.nom));
+}
+const aplatir = l => l.flatMap(n => [n, ...aplatir(n.sous)]);
+const fichesDu = t => fiches().filter(f => f.tiroir === t.code && !f.parent);
+const dedans = (t, chemin) => fichesDu(t).filter(f => !recue(f) && commencePar(cheminDe(t, f.champs), chemin));
 const avatar = (f, grand = '') => { const a = f.champs?.avatar;
   return `<span class="avatar ${grand}">${a && /^[A-Za-z0-9+/=]+$/.test(a) ? `<img alt="" src="data:image/jpeg;base64,${a}">` : esc((f.titre || '?')[0])}</span>`; };
 // 1re ligne : toujours le titre tapé. 2e ligne : titulaire et numéro, s'ils ne sont pas déjà dans le titre, sinon un résumé.
@@ -252,7 +309,7 @@ function rubriques() {
   const n = dansCorbeille().length;
   if (n || vue.type === 'corbeille') html += `<div class="seuls"><div class="entree"><button data-code="CORBEILLE" class="${vue.type === 'corbeille' ? 'actif' : ''}"><span>🗑️</span><span class="nom">Corbeille</span><span class="n">${n || ''}</span></button></div></div>`;
   html += `<div class="seuls"><div class="entree"><button data-code="REGLAGES" class="${vue.type === 'reglages' ? 'actif' : ''}"><span>⚙️</span><span class="nom">Réglages</span><span class="n"></span></button></div></div>`;
-  $('rubriques').innerHTML = html;
+  $('rubriques').innerHTML = html; majCloche();
 }
 
 // ---------- Réglages ----------
@@ -264,12 +321,12 @@ function afficherReglages() {
       <p class="note-info" id="import-etat">${esc(bilanImport)}</p>
       <p class="note-info"><strong>Budget de Foyer Mazouz</strong> : dans Foyer Mazouz, Score › « Télécharger une sauvegarde de tout », puis choisis ce fichier ici. Seul le budget est lu.</p>
       <p class="note-info">Marche aussi avec les fichiers d'import et les sauvegardes d'Appli Rappel. Ce qui est déjà là n'est pas ajouté une deuxième fois. Supprime ensuite le fichier de ce PC.</p>`) +
-    bloc('Sauvegarde', `<button id="sauvegarder">Faire une sauvegarde</button><p class="note-info">Un fichier avec tes fiches et ton journal, sans les photos. Il se relit ici ou sur le téléphone. Il contient tes papiers en clair : ne le partage pas.</p>`) +
+    bloc('Sauvegarde', `<button id="sauvegarder">Faire une sauvegarde</button><p class="note-info">Un fichier avec tes fiches et ton journal, sans les photos ni les PDF. Il se relit ici ou sur le téléphone. Il contient tes papiers en clair : ne le partage pas.</p>`) +
     bloc('Synchronisation', `<button class="second" id="actualiser">Actualiser maintenant</button><p class="note-info">Cette page relit tout seule les données toutes les 5 minutes.</p>`) +
     bloc('Corbeille', `<button class="second" data-code="CORBEILLE" data-aller>Ouvrir la corbeille (${dansCorbeille().length})</button>`) +
     bloc('Ce PC', `<button class="second" id="fermer">Verrouiller et oublier la phrase sur ce PC</button>`) +
-    bloc('Noms et couleurs', `<p class="note-info">Le ✎ à côté de chaque menu et de chaque groupe.</p>`) +
-    bloc('Sur le téléphone seulement', `<p class="note-info">Choix de l'agenda Google, rappel du soir et notifications, empreinte, notes après un appel, partage en famille, ordre et boutons de l'accueil, phrase secrète, et « Nettoyer les doublons » (il réunit aussi les photos, qui restent sur le téléphone).</p>`);
+    bloc('Noms et couleurs', `<p class="note-info">Le ✎ à côté de chaque menu, et le ⋮ de chaque groupe.</p>`) +
+    bloc('Sur le téléphone seulement', `<p class="note-info">Choix de l'agenda Google, rappel du soir et notifications, empreinte, notes après un appel, partage en famille, ordre et boutons de l'accueil, phrase secrète, et « Nettoyer les doublons » (il réunit aussi les photos).</p>`);
 }
 async function importerFichier(fichier) {
   const etat = m => { bilanImport = m; if ($('import-etat')) $('import-etat').textContent = m; };
@@ -326,7 +383,7 @@ function details(f, t) {
   return `<div class="details">${t.champs.filter(x => c[x.cle] && x.cle !== t.champGroupe && x.cle !== t.champSousGroupe).map(x =>
     `<div class="champ"><span class="l">${esc(x.libelle.split(' (')[0])}</span><span class="v">${esc(valeur(x, c[x.cle]))}</span>
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('')}
-    ${f.contenu?.trim() ? contenuHtml(f.contenu) : ''}<button class="lien" data-u="${esc(f.u)}">Ouvrir la fiche ›</button></div>`;
+    ${f.contenu?.trim() ? contenuHtml(f.contenu) : ''}${f.photos?.length ? `<p class="note-info">📷 ${f.photos.length} photo(s) ou fichier(s)</p>` : ''}<button class="lien" data-u="${esc(f.u)}">Ouvrir la fiche ›</button></div>`;
 }
 
 // Une fiche = une carte blanche : flèche à gauche pour déplier, titre en gras, une ligne utile, Copier à droite.
@@ -335,28 +392,36 @@ function ligneHtml(f, t, sur = '') {
   const seconde = secondeLigne(f, t, sur);
   const coche = modele(t.code) === 'TACHE' ? `<input type="checkbox" class="coche" data-cocher="${esc(f.u)}" ${c.fait ? 'checked' : ''} ${recue(f) ? 'disabled' : ''} aria-label="Fait : ${esc(nom)}">` : '';
   const teinte = teinteOk(c.teinte);
-  return `<div class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${modele(t.code) === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}">
+  const mienne = !recue(f), nomArch = archivee(f) ? 'Désarchiver' : 'Archiver';
+  return `<div data-f="${esc(f.u)}" class="carte ${choisie === f.u ? 'actif' : ''} ${teinte ? 'teintee' : ''}" ${teinte ? `style="--c:${teinte}"` : ''}><div class="ligne ${modele(t.code) === 'TACHE' && c.fait ? 'faite' : ''}" data-u="${esc(f.u)}" ${mienne && !['ECHANGE', 'PORTRAIT'].includes(t.code) ? 'draggable="true"' : ''}>
     <button class="fleche" data-deplier="${esc(f.u)}" aria-expanded="${ouvert}" aria-label="${ouvert ? 'Replier' : 'Déplier'} ${esc(nom)}">${ouvert ? '⌄' : '›'}</button>${coche}${t.code === 'ENFANT' ? avatar(f) : ''}
     <div class="txt"><div class="t">${esc(nom)}</div>${seconde ? `<div class="det">${esc(seconde)}</div>` : ''}</div>${pastille(f)}
-    ${val ? `<button class="copie" data-copie="${esc(val)}" title="Copier" aria-label="Copier ${esc(nom)}">⧉</button>` : ''}</div>${ouvert ? details(f, t) : ''}</div>`;
+    ${val ? `<button class="copie" data-copie="${esc(val)}" title="Copier" aria-label="Copier ${esc(nom)}">⧉</button>` : ''}
+    ${mienne ? `${modele(t.code) === 'TACHE' && !archivee(f) ? '' : `<button class="copie petit" data-archiver="${esc(f.u)}" title="${nomArch}" aria-label="${nomArch} ${esc(nom)}">${archivee(f) ? '📤' : '🗄️'}</button>`}<button class="copie petit" data-menu-fiche="${esc(f.u)}" title="Menu : supprimer, ranger…" aria-label="Menu de ${esc(nom)}">⋮</button>` : ''}</div>${ouvert ? details(f, t) : ''}</div>`;
 }
 
 const ongletsArchives = (n, a, noms = ['En cours', 'Archives']) => `<div class="deux-onglets">
   <button data-archives="0" class="${archives ? '' : 'actif'}">${noms[0]} (${n})</button><button data-archives="1" class="${archives ? 'actif' : ''}">${noms[1]} (${a})</button></div>`;
 
-function blocGroupe(t, nom, cle, couleur, l, contenu, sous = false) {
-  const ferme = replies(t.code).includes(cle);
-  return `<section class="groupe ${sous ? 'sous' : ''}" style="--c:${couleur}"><div class="bande">
-    <button class="tete" data-groupe="${esc(cle)}" aria-expanded="${!ferme}"><span class="f">${ferme ? '›' : '⌄'}</span><span class="nom">${esc(nom)}</span><span class="n">${l.length}</span></button>
-    ${l.length ? `<button class="crayon" data-envoyer="${esc(cle)}" title="Envoyer le groupe (WhatsApp, mail…)" aria-label="Envoyer le groupe ${esc(nom)}">📤</button>` : ''}<button class="crayon" data-renommer="${esc(nom)}" data-champ="${esc(sous ? t.champSousGroupe : t.champGroupe)}" data-dans="${esc(sous ? cle.slice(0, -nom.length - 1) : '')}" title="Nom, couleur ou suppression du groupe" aria-label="Nom, couleur ou suppression de ${esc(nom)}">✎</button>${archives ? '' : `<button class="plus-fiche" data-ajout="${esc(cle)}">+ Fiche</button>`}</div>
-    ${ferme ? '' : `<div class="dedans">${contenu()}</div>`}</section>`;
+function blocGroupe(t, n, couleur) {
+  const cle = n.chemin.join('/'), ferme = replies(t.code).includes(cle);
+  const dansBloc = () => n.sous.map(s =>
+    // Un meuble (ou autre sous-groupe du modèle) avec une seule fiche : son nom passe en 2e ligne, sans bloc.
+    t.champSousGroupe && s.chemin.length === 2 && s.fiches.length === 1 && !s.sous.length && !s.cree ? ligneHtml(s.fiches[0], t, s.nom)
+      : blocGroupe(t, s, couleurChoisie(`g:${t.code}/${s.chemin.join('/')}`) || couleur)).join('') + n.directes.map(f => ligneHtml(f, t)).join('') +
+    (n.fiches.length || n.sous.length ? '' : '<p class="note-info">Vide pour l\'instant : « + Fiche » pour en ajouter une.</p>') +
+    (archives ? '' : '<button class="lien sous-groupe" data-sous-groupe>+ Sous-groupe</button>');
+  return `<section class="groupe ${n.chemin.length > 1 ? 'sous' : ''}" data-chemin="${esc(JSON.stringify(n.chemin))}" style="--c:${couleur}"><div class="bande" draggable="true">
+    <div class="tete" role="button" tabindex="0" data-groupe="${esc(cle)}" aria-expanded="${!ferme}"><span class="f">${ferme ? '›' : '⌄'}</span><span class="nom">${esc(n.nom)}</span><span class="n">${n.fiches.length}</span></div>
+    <button class="crayon" data-menu-groupe title="Menu du groupe : supprimer, nom, couleur, sous-groupe…" aria-label="Menu du groupe ${esc(n.nom)}">⋮</button>${archives ? '' : `<button class="plus-fiche" data-ajout>+ Fiche</button>`}</div>
+    ${ferme ? '' : `<div class="dedans">${dansBloc()}</div>`}</section>`;
 }
 // Groupes repliés : retenus sur ce PC ; au départ, tout est replié dans les longues listes (comme sur le téléphone).
 function replies(code) {
   const m = memoire('replies', {});
   if (m[code]) return m[code];
   const t = tiroir(code), l = fiches().filter(f => f.tiroir === code && !f.parent && !archivee(f));
-  return l.length > 8 && t.champGroupe ? ranger(l, t.champGroupe).map(([n]) => n).filter(n => n !== (t.groupesEnPremier || [])[0]) : [];
+  return l.length > 8 && t.champGroupe ? arbre(t, l, false).map(n => n.nom).filter(n => n !== (t.groupesEnPremier || [])[0]) : [];
 }
 
 function afficherListe() {
@@ -387,23 +452,18 @@ function afficherListe() {
   const brutes = fiches().filter(f => f.tiroir === t.code && !f.parent);
   if (filtre && filtre !== 'moi' && !brutes.some(f => auteur(f) === filtre)) filtre = '';
   const toutes = brutes.filter(garder).sort(tache
-    ? (a, b) => ((lireDate(a.champs?.echeance) || 99999999) - (lireDate(b.champs?.echeance) || 99999999)) || tri(a, b)
+    ? (a, b) => ((a.ordre || 0) - (b.ordre || 0)) || ((lireDate(a.champs?.echeance) || 99999999) - (lireDate(b.champs?.echeance) || 99999999)) || tri(a, b)
     : tri);
-  const rangee = f => tache ? !!f.champs?.fait : archivee(f);
+  const rangee = f => archivee(f) || (tache && !!f.champs?.fait);
   const enCours = toutes.filter(f => rangee(f) === archives), liste = t.code === 'BUDGET' && !archives ? enCours.filter(duMois) : enCours, nArch = toutes.filter(rangee).length;
   let html = `<div class="titre-liste"><h2>${esc(t.icone)} ${esc(nomEspace(t))}</h2><button id="nouvelle">+ Ajouter</button></div>` +
     ongletsArchives(toutes.length - nArch, nArch, tache ? ['À faire', 'Faites'] : undefined) + filtreAuteur(brutes);
   if (t.code === 'BUDGET' && !archives) html += bilanBudget(enCours) + aRelierHtml();
   if (t.code === 'ECOLE' && !archives) html += calendrierEcole(liste);
-  const vides = t.champGroupe && !archives && !filtre ? groupesCrees(t) : [];
-  if (!liste.length && !vides.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Ouvre une fiche, puis « Archiver ».') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
-  else {
-    const groupes = t.champGroupe ? ranger(liste, t.champGroupe, t.groupesEnPremier, vides) : [];
-    if (!groupes.length || (groupes.length === 1 && groupes[0][0] === 'Autres')) html += liste.map(f => ligneHtml(f, t)).join('');
-    else html += groupes.map(([nom, l], i) => blocGroupe(t, nom, nom, teinteGroupe(t, nom, i), l, () => !l.length ? '<p class="note-info">Vide pour l\'instant : « + Fiche » pour en ajouter une.</p>' : !t.champSousGroupe ? l.map(f => ligneHtml(f, t)).join('')
-      : ranger(l, t.champSousGroupe).map(([s, ls]) => s === 'Autres' ? ls.map(f => ligneHtml(f, t)).join('')
-        : blocGroupe(t, s, nom + '/' + s, couleurChoisie(`g:${t.code}/${nom}/${s}`) || teinteGroupe(t, nom, i), ls, () => ls.map(f => ligneHtml(f, t)).join(''), true)).join(''))).join('');
-  }
+  const groupes = t.champGroupe ? arbre(t, liste, !archives && !filtre) : [];
+  if (!liste.length && !groupes.length) html += `<p class="vide">${archives ? (tache ? 'Aucune tâche faite.' : 'Aucune fiche archivée. Le bouton 🗄️ au bout de chaque fiche l\'archive.') : tache ? 'Rien à faire. 🎉' : 'Aucune fiche pour l\'instant.'}</p>`;
+  else if (!groupes.length || (groupes.length === 1 && groupes[0].nom === 'Autres' && !groupes[0].sous.length)) html += `<div>${liste.map(f => ligneHtml(f, t)).join('')}</div>`;
+  else html += `<div>${groupes.map(n => blocGroupe(t, n, teinteGroupe(t, n.nom, n.rang))).join('')}</div>`;
   if (t.champGroupe && !archives) html += '<button class="second" id="nouveau-groupe">+ Nouveau groupe</button>';
   $('liste').innerHTML = html;
 }
@@ -511,7 +571,7 @@ function afficherDetail() {
     <h2>${t.code === 'ENFANT' ? avatar(f, 'grand') : esc(t.icone)} ${esc(f.titre || 'Sans titre')}${archivee(f) ? ` <span class="note-info">archivée le ${esc(c.archive)}</span>` : ''}</h2>
     <div class="actions">${filles.map(te => `<button data-enfant="${esc(te.code)}">+ ${filles.length > 1 ? esc(te.nom) : 'Ajouter'}</button>`).join('')}${recue(f) ? '' : `<button id="modifier" class="${filles.length ? 'second' : ''}">Modifier</button>`}
     ${t.code === 'ENFANT' && !recue(f) ? `<label class="bouton second">${c.avatar ? 'Changer la photo' : 'Ajouter sa photo'}<input type="file" id="photo" accept="image/*" hidden></label>` : ''}
-    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${modele(t.code) === 'TACHE' || recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}${!recue(f) && jumelle(t.code) ? `<button class="second" id="deplacer">${duMagasin(t.code) ? 'Remettre dans le perso' : 'Déplacer vers ' + MAGASIN}</button>` : ''}<button class="second" id="tout-copier">Tout copier</button><button class="second" id="envoyer">Envoyer…</button>
+    ${!recue(f) && meta().famille ? `<button class="second" id="famille">${partagee(f) ? 'Ne plus partager' : 'Partager en famille'}</button>` : ''}${recue(f) ? '' : `<button class="second" id="archiver">${archivee(f) ? 'Désarchiver' : 'Archiver'}</button>`}${!recue(f) && jumelle(t.code) ? `<button class="second" id="deplacer">${duMagasin(t.code) ? 'Remettre dans le perso' : 'Déplacer vers ' + MAGASIN}</button>` : ''}<button class="second" id="tout-copier">Tout copier</button><button class="second" id="envoyer">Envoyer…</button>
     ${matchMedia('(max-width:1000px)').matches ? '<button class="second" id="retour">‹ Retour</button>' : ''}${recue(f) ? '' : '<button class="danger" id="supprimer">Supprimer</button>'}</div>
     ${recue(f) ? `<p class="note-info">👤 Créée par ${esc(auteur(f))} le ${frDate(new Date(f.creeLe))}. Seule cette personne peut la modifier.</p>` : partagee(f) ? `<p class="note-info">👤 Créée par moi le ${frDate(new Date(f.creeLe))}. Partagée en famille.</p>` : ''}`;
   if (ongs.length > 1) html += `<div class="onglets">${ongs.map(o => `<button data-onglet="${esc(o)}" class="${o === onglet ? 'actif' : ''}">${esc(o)}</button>`).join('')}</div>`;
@@ -526,6 +586,7 @@ function afficherDetail() {
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('');
   if (onglet === notes && f.contenu?.trim()) html += contenuHtml(f.contenu);
   if (onglet === ongs[0]) html += liensHtml(f);
+  html += fichiersHtml(f);
   for (const te of filles) {
     let es = enfants(f.u).filter(e => e.tiroir === te.code);
     if (te.code === 'PORTRAIT') es = es.sort((a, b) => lireDate(b.champs?.date) - lireDate(a.champs?.date));
@@ -533,7 +594,7 @@ function afficherDetail() {
     html += `<div class="enfants"><h3>${esc(te.icone)} ${esc(te.nom)} <span class="note-info">${vives.length}</span></h3>${vives.map(e => ligneHtml(e, te)).join('') || '<p class="vide">Rien pour l\'instant.</p>'}
       ${vieilles.length ? `<details><summary class="note-info">🗄️ Archives (${vieilles.length})</summary>${vieilles.map(e => ligneHtml(e, te)).join('')}</details>` : ''}</div>`;
   }
-  d.innerHTML = html + '</div>';
+  d.innerHTML = html + '</div>'; chargerImages();
 }
 
 // ---------- Couleurs et dates : morceaux de formulaire ----------
@@ -558,10 +619,10 @@ function fenetreReglage(titre, nom, couleur, valider, supprimer = null, libelle 
   d.valider = valider; d.supprimer = supprimer; d.showModal();
 }
 // Toute suppression passe par cette fenêtre : elle nomme ce qui part, et « Annuler » est le bouton mis en avant.
-function confirmer(titre, texte, bouton, faire, choix = '') {
+function confirmer(titre, texte, bouton, faire, choix = '', fermer = 'Annuler') {
   const d = $('reglage'); if (d.open) d.close();
   d.innerHTML = `<div class="envoi"><h2>${esc(titre)}</h2>${texte ? `<p>${esc(texte)}</p>` : ''}${choix}
-    <div class="boutons"><button type="button" id="r-annuler">Annuler</button><button type="button" class="danger" id="r-confirmer">${esc(bouton)}</button></div></div>`;
+    <div class="boutons"><button type="button" id="r-annuler">${fermer}</button><button type="button" class="danger" id="r-confirmer">${esc(bouton)}</button></div></div>`;
   d.confirme = faire; d.showModal();
 }
 function reglerMenu(code) {
@@ -571,52 +632,235 @@ function reglerMenu(code) {
     rubriques(); if (vue.type !== 'journal') afficherSans();
   });
 }
-function reglerGroupe({ renommer: ancien, champ, dans }) {
-  const t = tiroir(vue.code), debut = `g:${t.code}/${dans ? dans + '/' : ''}`, avant = couleurChoisie(debut + ancien);
-  fenetreReglage(`Groupe « ${ancien} »`, ancien === 'Autres' ? null : ancien, avant, async (nom, c) => {
-    const neuf = nom ? nomGroupe(nom) : ancien, l = {};
-    if (neuf !== ancien) {               // toutes ses fiches (archives comprises) reçoivent le nouveau nom ; la couleur suit
-      const fs = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === ancien && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
-      await sauver(fs.map(f => ['f:' + f.u, { ...f, champs: { ...f.champs, [champ]: nom }, modifieLe: Date.now() }]));
-      for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === debut + ancien || k.startsWith(debut + ancien + '/'))) { l[debut + neuf + k.slice((debut + ancien).length)] = x.v; l[k] = ''; }
-      if (!dans && choix(`v:${t.code}/${ancien}`)) { l[`v:${t.code}/${neuf}`] = '1'; l[`v:${t.code}/${ancien}`] = ''; }
-      const m = memoire('replies', {}), cle = n => (dans ? dans + '/' : '') + n;
-      if (m[t.code]) { m[t.code] = m[t.code].map(x => x === cle(ancien) ? cle(neuf) : x); retenir('replies', m); }
-    }
-    if (c !== avant) l[debut + neuf] = c;
-    await poserChoix(l); afficherSans();
-  }, ancien === 'Autres' ? null : () => supprimerGroupe(t, ancien, champ, dans), 'Nom du groupe');
+// Renomme ou déplace un groupe : ses fiches (archives comprises), ses sous-groupes, ses couleurs et son ordre suivent.
+async function changerGroupe(t, de, vers) {
+  if (de.join('/') === vers.join('/') || commencePar(vers, de)) return;
+  const cree = groupesCrees(t, de.slice(0, -1)).includes(de.at(-1)), l = {};
+  await sauver(dedans(t, de).map(f => ['f:' + f.u, { ...f, champs: avecChemin(t, f.champs, [...vers, ...cheminDe(t, f.champs).slice(de.length)]), modifieLe: Date.now() }]));
+  for (const p of ['v:', 'g:', 'o:']) { const a = p + [t.code, ...de].join('/'), b = p + [t.code, ...vers].join('/');
+    for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === a || k.startsWith(a + '/'))) { l[k] = ''; l[b + k.slice(a.length)] = x.v; } }
+  if (cree) vers.forEach((_, i) => { if (i || vers[0] !== 'Autres') l['v:' + [t.code, ...vers.slice(0, i + 1)].join('/')] = '1'; });
+  const dans = de.slice(0, -1), ordre = ordreGroupes(t, dans);
+  if (dans.join('/') === vers.slice(0, -1).join('/') && ordre.includes(de.at(-1))) l['o:' + [t.code, ...dans].join('/')] = [...new Set(ordre.map(n => n === de.at(-1) ? vers.at(-1) : n))].join('\n');
+  await poserChoix(l);
+  const m = memoire('replies', {}), a = de.join('/'), b = vers.join('/');
+  if (m[t.code]) { m[t.code] = m[t.code].map(x => x === a || x.startsWith(a + '/') ? b + x.slice(a.length) : x); retenir('replies', m); }
 }
-// Les fiches restent (dans « Autres »), sauf choix contraire ; archives comprises, sinon le groupe reviendrait avec elles.
-function supprimerGroupe(t, nom, champ, dans) {
-  const l = fiches().filter(f => f.tiroir === t.code && !f.parent && !recue(f) && nomGroupe(f.champs?.[champ]) === nom && (!dans || nomGroupe(f.champs?.[t.champGroupe]) === dans));
-  confirmer(`Supprimer le groupe « ${nom} » ?`, l.length ? '' : "Il est vide : aucune fiche n'est touchée.", 'Supprimer le groupe', async () => {
+function reglerGroupe(t, chemin) {
+  const ancien = chemin.at(-1), cle = c => 'g:' + [t.code, ...c].join('/'), avant = couleurChoisie(cle(chemin));
+  fenetreReglage(`Groupe « ${ancien} »`, ancien === 'Autres' ? null : ancien, avant, async (nom, c) => operation(`Groupe « ${ancien} » modifié`, async () => {
+    const vers = [...chemin.slice(0, -1), nomPropre(nom) || ancien];
+    await changerGroupe(t, chemin, vers);
+    if (c !== avant) await poserChoix({ [cle(vers)]: c });
+    rubriques(); afficherSans();
+  }), null, 'Nom du groupe');
+}
+// Les fiches restent (dans le groupe du dessus, ou « Autres »), sauf choix contraire ; archives comprises, sinon le groupe reviendrait avec elles.
+function supprimerGroupe(t, chemin) {
+  const nom = chemin.at(-1), dessus = chemin.length > 1 ? chemin.slice(0, -1) : ['Autres'], l = dedans(t, chemin);
+  confirmer(`Supprimer le groupe « ${nom} » ?`, l.length ? '' : "Il est vide : aucune fiche n'est touchée.", 'Supprimer le groupe', async () => operation(`Groupe « ${nom} » supprimé`, async () => {
     if ($('reglage').querySelector('input[name=sort]:checked')?.value === 'jeter') await jeter(l);
-    else if (l.length) await sauver(l.map(f => { const champs = { ...f.champs }; delete champs[champ]; return ['f:' + f.u, { ...f, champs, modifieLe: Date.now() }]; }));
-    const cle = `g:${t.code}/${dans ? dans + '/' : ''}${nom}`, r = {};
-    for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && (k === cle || k.startsWith(cle + '/') || (!dans && k === `v:${t.code}/${nom}`))) r[k] = '';
-    await poserChoix(r); toast('Groupe supprimé'); rubriques(); afficherSans();
-  }, l.length ? `<label class="choix-sort"><input type="radio" name="sort" value="garder" checked> Garder les fiches (${l.length}) : elles vont dans « Autres »</label>
+    else if (l.length) await sauver(l.map(f => ['f:' + f.u, { ...f, champs: avecChemin(t, f.champs, dessus), modifieLe: Date.now() }]));
+    const fin = [t.code, ...chemin].join('/'), r = {};
+    for (const [k, x] of Object.entries(els.get(CHOIX)?.valeurs || {})) if (x.v && /^[vgo]:/.test(k) && (k.slice(2) === fin || k.slice(2).startsWith(fin + '/'))) r[k] = '';
+    await poserChoix(r); rubriques(); afficherSans();
+  }), l.length ? `<label class="choix-sort"><input type="radio" name="sort" value="garder" checked> Garder les fiches (${l.length}) : elles vont dans « ${esc(dessus.at(-1))} »</label>
     <label class="choix-sort"><input type="radio" name="sort" value="jeter"> Mettre aussi les fiches (${l.length}) à la corbeille</label>
-    <p class="note-info">Les fiches archivées sont comptées. La corbeille garde tout ${JOURS_CORBEILLE} jours.</p>` : '');
+    <p class="note-info">Ses sous-groupes partent avec lui. Les fiches archivées sont comptées. La corbeille garde tout ${JOURS_CORBEILLE} jours.</p>` : '');
 }
-function nouveauGroupe(t, fait) {
-  fenetreReglage('Nouveau groupe', '', '', async (nom, c) => {
-    const n = nomGroupe(nom.replaceAll('/', '-'));
-    if (n === 'Autres') return;
-    await poserChoix({ [`v:${t.code}/${n}`]: '1', ...(c ? { [`g:${t.code}/${n}`]: c } : {}) });
-    fait(n);
+const creerGroupe = (t, chemin, c = '') => poserChoix({ ...Object.fromEntries(chemin.map((_, i) => 'v:' + [t.code, ...chemin.slice(0, i + 1)].join('/')).filter(k => k !== `v:${t.code}/Autres`).map(k => [k, '1'])), ...(c ? { ['g:' + [t.code, ...chemin].join('/')]: c } : {}) });
+function nouveauGroupe(t, fait, dans = []) {
+  fenetreReglage(dans.length ? `Sous-groupe de « ${dans.at(-1)} »` : 'Nouveau groupe', '', '', async (nom, c) => {
+    const n = nomPropre(nom);
+    if (!n) return;
+    await operation(`Groupe « ${n} » créé`, () => creerGroupe(t, [...dans, n], c), true);
+    ouvrirGroupe(t, dans); fait([...dans, n]);
   }, null, 'Nom du groupe');
 }
+function ouvrirGroupe(t, chemin) { const m = memoire('replies', {}), tous = chemin.map((_, i) => chemin.slice(0, i + 1).join('/')); m[t.code] = replies(t.code).filter(x => !tous.includes(x)); retenir('replies', m); }
+/** Choisir un groupe ou un sous-groupe dans une fenêtre. */
+function choisirGroupe(titre, t, faire, { sauf = null, racine = false, autres = false } = {}) {
+  const connus = aplatir(arbre(t, fichesDu(t), true)).map(n => n.chemin), d = $('reglage');
+  const l = [...connus, ...nomsGroupes(t, '').map(([n]) => [n]).filter(c => !connus.some(x => x.length === 1 && x[0] === c[0]))]
+    .filter(c => (autres || c[0] !== 'Autres' || c.length > 1) && (!sauf || (!commencePar(c, sauf) && c.join('/') !== sauf.slice(0, -1).join('/'))));
+  d.innerHTML = `<div class="envoi"><h2>${esc(titre)}</h2><div class="lignes choix-groupe">${racine ? '<button type="button" class="lien" data-vers-groupe="[]">⬆ En haut de la rubrique</button>' : ''}
+    ${l.map(c => `<button type="button" class="lien" style="margin-left:${(c.length - 1) * 18}px" data-vers-groupe="${esc(JSON.stringify(c))}">${c.length > 1 ? '› ' : ''}${esc(c.at(-1))}</button>`).join('')}</div>
+    <div class="boutons"><button type="button" class="second" id="r-annuler">Annuler</button></div></div>`;
+  d.versGroupe = faire; d.showModal();
+}
+
+// ---------- Menus ⋮ (ou clic droit) d'une fiche et d'un groupe ----------
+function menuFlottant(x, y, entrees) {
+  const m = $('menu-flottant'); m.actions = entrees.filter(Boolean);
+  m.innerHTML = m.actions.map(([texte], i) => `<button type="button" role="menuitem" data-mi="${i}">${esc(texte)}</button>`).join('');
+  m.hidden = false; m.style.left = Math.max(6, Math.min(x, innerWidth - m.offsetWidth - 6)) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
+  m.querySelector('button')?.focus();
+}
+function demanderArchive(f) {
+  const oui = !archivee(f), nom = f.titre || 'Sans titre';
+  confirmer(oui ? `Archiver « ${nom} » ?` : `Remettre « ${nom} » en cours ?`, oui ? "Elle va dans l'onglet Archives. Rien n'est supprimé, et ses rappels s'arrêtent." : 'Elle revient dans la liste.', oui ? 'Archiver' : 'Remettre en cours', () =>
+    operation(oui ? `« ${nom} » archivée` : `« ${nom} » remise en cours`, async () => {
+      const g = els.get('f:' + f.u), champs = { ...(g.champs || {}) };
+      if (oui) champs.archive = frDate(); else delete champs.archive;
+      await sauver([['f:' + f.u, { ...g, champs, modifieLe: Date.now() }]]); tout();
+    }));
+}
+function demanderSuppression(f) {
+  const n = enfants(f.u).length;
+  confirmer(`Supprimer « ${f.titre || 'Sans titre'} » ?`, `Elle va à la corbeille${n ? ` avec ses ${n} sous-fiche(s)` : ''} : tu peux la restaurer pendant ${JOURS_CORBEILLE} jours.`, 'Supprimer', async () => {
+    await jeter([f]); if (choisie === f.u) { choisie = f.parent || null; edition = false; if (!choisie) $('appli').classList.remove('voir-detail'); } tout(); });
+}
+function menuFiche(f, x, y) {
+  if (recue(f)) return;
+  const t = tiroir(f.tiroir), g = t.champGroupe && !f.parent, nom = f.titre || 'Sans titre';
+  menuFlottant(x, y, [
+    ['✎  Modifier', () => { if (!peutQuitter()) return; nouvelle = null; ouvrir(f.u); edition = true; afficherDetail(); }],
+    ['🗑  Supprimer…', () => demanderSuppression(f)],
+    [archivee(f) ? '📤  Désarchiver…' : '🗄️  Archiver…', () => demanderArchive(f)],
+    g && ['📁  Ranger dans un groupe…', () => choisirGroupe(`Ranger « ${nom} » dans…`, t, c => operation(`« ${nom} » rangée dans ${c.at(-1)}`, async () => {
+      await sauver([['f:' + f.u, { ...els.get('f:' + f.u), champs: avecChemin(t, els.get('f:' + f.u).champs, c), modifieLe: Date.now() }]]); tout(); }), { autres: true })],
+    g && !archivee(f) && nomPropre(nom) && ['🗂  En faire un sous-groupe…', () => {
+      const ch = cheminDe(t, f.champs), ici = ch.length === 1 && ch[0] === 'Autres' ? [] : ch, vers = [...ici, nomPropre(nom)];
+      confirmer(`Faire de « ${nom} » un ${ici.length ? `sous-groupe de « ${ici.at(-1)} »` : 'groupe'} ?`, 'Le groupe porte ce nom, et la fiche est rangée dedans avec son texte et ses photos. Tu peux ensuite y ajouter d\'autres fiches avec « + Fiche ».', 'Créer', () =>
+        operation(`Groupe « ${nom} » créé`, async () => { await creerGroupe(t, vers, teinteOk(f.champs?.teinte)); ouvrirGroupe(t, vers);
+          await sauver([['f:' + f.u, { ...f, champs: avecChemin(t, f.champs, vers), modifieLe: Date.now() }]]); tout(); }));
+    }],
+    ['✉  Envoyer…', () => fenetreEnvoi([f])],
+  ]);
+}
+function menuGroupe(chemin, x, y) {
+  const t = tiroir(vue.code), nom = chemin.at(-1), autres = nom === 'Autres';
+  const l = fichesDu(t).filter(f => garder(f) && archivee(f) === archives && commencePar(cheminDe(t, f.champs), chemin)).sort(tri);
+  menuFlottant(x, y, [
+    !autres && ['🗑  Supprimer le groupe…', () => supprimerGroupe(t, chemin)],
+    ['🎨  Nom et couleur…', () => reglerGroupe(t, chemin)],
+    ['📁  Ajouter un sous-groupe…', () => nouveauGroupe(t, () => afficherSans(), chemin)],
+    !autres && ['↪  Déplacer dans un autre groupe…', () => choisirGroupe(`Déplacer « ${nom} » dans…`, t, c => operation(`Groupe « ${nom} » déplacé`, async () => { await changerGroupe(t, chemin, [...c, nom]); afficherSans(); }), { sauf: chemin, racine: chemin.length > 1 })],
+    l.length && ['✉  Envoyer le groupe…', () => fenetreEnvoi(l, nom)],
+  ]);
+}
+
+// ---------- Glisser-déposer : une fiche entre deux fiches ou sur un groupe, un groupe entre ses voisins ----------
+let prise = null;
+const marques = () => document.querySelectorAll('.pose-avant,.pose-apres,.pose-dedans').forEach(e => e.classList.remove('pose-avant', 'pose-apres', 'pose-dedans'));
+const cheminBloc = e => { const g = e.closest('.groupe[data-chemin]'); return g ? JSON.parse(g.dataset.chemin) : null; };
+document.addEventListener('dragstart', e => {
+  const b = e.target.closest?.('.bande[draggable]'), l = e.target.closest?.('.ligne[draggable]');
+  if (l) prise = { u: l.dataset.u, boite: l.closest('.carte').parentElement }; else if (b) prise = { chemin: cheminBloc(b), bloc: b.parentElement }; else return;
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '');
+});
+document.addEventListener('dragend', () => { prise = null; marques(); });
+function cibler(e) {
+  if (!prise || (prise.u && $('liste').contains(prise.boite) && $('cherche').value.trim())) return null;      // les résultats de recherche n'ont pas d'ordre
+  const moitie = x => { const r = x.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+  if (prise.chemin) {
+    const bloc = [...prise.bloc.parentElement.children].find(x => x !== prise.bloc && x.matches('.groupe[data-chemin]') && x.contains(e.target));
+    return bloc ? { e: bloc, apres: moitie(bloc) } : null;
+  }
+  const carte = e.target.closest?.('.carte[data-f]'), liste = vue.type === 'tiroir' && !$('cherche').value.trim();
+  if (carte && carte.dataset.f !== prise.u && (carte.parentElement === prise.boite || (liste && $('liste').contains(prise.boite) && $('liste').contains(carte)))) return { e: carte, apres: moitie(carte) };
+  const bande = e.target.closest?.('#liste .bande[draggable]');
+  return bande && liste && $('liste').contains(prise.boite) ? { e: bande, dans: cheminBloc(bande) } : null;
+}
+document.addEventListener('dragover', e => {
+  if (!prise) { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); return; }      // un fichier lâché à côté ne doit pas remplacer la page
+  const c = cibler(e); marques(); if (!c) return;
+  e.preventDefault(); c.e.classList.add(c.dans ? 'pose-dedans' : c.apres ? 'pose-apres' : 'pose-avant');
+});
+document.addEventListener('drop', async e => {
+  if (!prise) { if (e.dataTransfer.files.length) { e.preventDefault(); if (e.target.closest?.('#zone-fichiers')) ajouterFichiers([...e.dataTransfer.files]); } return; }
+  const c = cibler(e), p = prise; prise = null; marques(); if (!c) return;
+  e.preventDefault();
+  if (p.chemin) {
+    const t = tiroir(vue.code), nom = p.chemin.at(-1), l = [...p.bloc.parentElement.children].filter(x => x.matches('.groupe[data-chemin]')).map(x => cheminBloc(x).at(-1)).filter(n => n !== nom);
+    l.splice(l.indexOf(cheminBloc(c.e).at(-1)) + (c.apres ? 1 : 0), 0, nom);
+    await operation(`Groupe « ${nom} » déplacé`, () => poserChoix({ ['o:' + [t.code, ...p.chemin.slice(0, -1)].join('/')]: l.join('\n') })); return afficherSans();
+  }
+  const f = els.get('f:' + p.u), t = tiroir(f.tiroir);
+  let voisines, i, chemin = null;
+  if (c.dans) { chemin = c.dans; voisines = fichesDu(t).filter(x => x.u !== f.u && cheminDe(t, x.champs).join('/') === chemin.join('/')).sort(tri).map(x => x.u); i = voisines.length; }
+  else { voisines = [...c.e.parentElement.children].filter(x => x.matches('.carte[data-f]')).map(x => x.dataset.f).filter(u => u !== f.u && (u === c.e.dataset.f || !recue(els.get('f:' + u)))); i = voisines.indexOf(c.e.dataset.f) + (c.apres ? 1 : 0);
+    // Une fiche montrée sans son bloc (seule dans son meuble) garde le chemin de ce meuble.
+    if (t.champGroupe && !f.parent) chemin = cheminDe(t, els.get('f:' + c.e.dataset.f).champs); }
+  voisines.splice(i, 0, f.u);
+  await operation(`« ${f.titre || 'Sans titre'} » déplacée`, () => sauver(voisines.map((u, n) => { const x = els.get('f:' + u), bouge = u === f.u;
+    return recue(x) || ((x.ordre || 0) === n + 1 && !bouge) ? null : ['f:' + u, { ...x, ordre: n + 1, ...(bouge ? { champs: chemin ? avecChemin(t, x.champs, chemin) : x.champs, modifieLe: Date.now() } : {}) }]; }).filter(Boolean)));
+  afficherSans();
+});
+
+// ---------- Photos et PDF d'une fiche (photos.js) ----------
+function fichiersHtml(f) {
+  if (recue(f)) return '';
+  const l = f.photos || [];
+  return `<section class="fichiers" id="zone-fichiers"><h3>Photos et fichiers</h3>${l.length ? `<div class="vignettes">${l.map(n => `<div class="vignette"><button data-fichier="${esc(n)}" title="Ouvrir">${estPdf(n) ? `📄<small>${esc(nomLisible(n))}</small>` : `<img alt="Photo" draggable="false" data-image="${esc(n)}"><small>Chargement…</small>`}</button><button class="copie petit" data-menu-fichier="${esc(n)}" title="Menu" aria-label="Menu du fichier">⋮</button></div>`).join('')}</div>` : ''}
+    <label class="bouton">+ Photo ou PDF<input type="file" id="ajout-fichiers" accept="image/*,application/pdf,.pdf" multiple hidden></label> <span class="note-info" id="fichiers-etat">ou glisse-les ici</span></section>`;
+}
+function chargerImages() {
+  document.querySelectorAll('#detail [data-image]').forEach(async img => {
+    const note = img.nextElementSibling;
+    try { const a = await adresse(cles, img.dataset.image); if (a) { img.src = a; note.remove(); } else note.textContent = 'Pas encore envoyée par le téléphone'; } catch { note.textContent = 'Photo non chargée : actualise la page'; }
+  });
+}
+async function ouvrirFichier(nom) {
+  let a; try { a = await adresse(cles, nom); } catch (e) { return toast('Ouverture impossible : ' + e.message); }
+  if (!a) return toast('Pas encore envoyé par le téléphone : ouvre l\'appli dessus, puis actualise.');
+  if (estPdf(nom)) { if (!window.open(a, '_blank')) telechargerFichier(a, nom); return; }
+  const d = $('reglage'); d.innerHTML = `<div class="grande"><img src="${a}" alt="Photo"><div class="boutons"><button type="button" id="r-annuler">Fermer</button></div></div>`; d.showModal();
+}
+function telechargerFichier(a, nom) { const l = document.createElement('a'); l.href = a; l.download = estPdf(nom) ? nomLisible(nom) + '.pdf' : nom; l.click(); }
+const poserFichiers = (u, libelle, changer) => { const f = els.get('f:' + u); return operation(`${libelle} « ${f.titre || 'Sans titre'} »`, async () => { await sauver([['f:' + u, { ...f, photos: changer(f.photos || []), modifieLe: Date.now() }]]); afficherSans(); }); };
+async function ajouterFichiers(l) {
+  const u = choisie, noms = [], etat = m => { if (choisie === u && $('fichiers-etat')) $('fichiers-etat').textContent = m; };
+  if (!u || edition || !l.length) return;
+  // Sans la version 30 sur le téléphone, la page ne connaît pas ses photos : en ajouter une ici les ferait sortir de la fiche.
+  if (!els.has('m:cloche')) return toast("Installe d'abord la version 30 sur le téléphone et lance une synchronisation.");
+  for (const [i, x] of l.entries()) { etat(`Envoi ${i + 1} / ${l.length}…`); try { noms.push(await envoyerFichier(cles, x)); } catch (e) { toast('Pas ajouté : ' + e.message); } }
+  etat('ou glisse-les ici');
+  if (noms.length) await poserFichiers(u, noms.length > 1 ? `${noms.length} fichiers ajoutés à` : 'Fichier ajouté à', p => [...p, ...noms]);
+}
+function menuFichier(nom, x, y) {
+  const u = choisie, premier = els.get('f:' + u).photos?.[0] === nom;
+  menuFlottant(x, y, [
+    ['🔍  Ouvrir', () => ouvrirFichier(nom)],
+    ['⬇  Télécharger', async () => { const a = await adresse(cles, nom).catch(() => null); a ? telechargerFichier(a, nom) : toast('Pas encore envoyé par le téléphone'); }],
+    !premier && ['⬅  Mettre en premier', () => poserFichiers(u, 'Photo déplacée dans', p => [nom, ...p.filter(n => n !== nom)])],
+    ['🗑  Supprimer…', () => confirmer(estPdf(nom) ? `Supprimer « ${nomLisible(nom)} » de la fiche ?` : 'Supprimer cette photo de la fiche ?', 'Tu pourras la remettre avec « Annuler » en haut, ou plus tard sur le téléphone avec « Photos retirées ».', 'Supprimer', () => poserFichiers(u, 'Photo supprimée de', p => p.filter(n => n !== nom)))],
+  ]);
+}
+
+// ---------- Cloche : les notifications du téléphone (rappels/Cloche.kt) ----------
+const avis = () => els.get('m:cloche')?.avis || [];
+const nonVu = a => !a.lu && a.quand > memoire('cloche-vue', 0);
+function majCloche() { const n = avis().filter(nonVu).length; $('cloche').innerHTML = `🔔${n ? `<b>${n}</b>` : ''}`; $('cloche').setAttribute('aria-label', n ? `${n} notification(s) à voir` : 'Notifications'); }
+function afficherCloche() {
+  const d = $('reglage');
+  d.innerHTML = `<div class="envoi"><h2>Notifications</h2><div class="lignes">${avis().map(a => `<button type="button" class="avis ${nonVu(a) ? 'neuf' : ''}" data-avis="${esc(a.fiche)}" data-ecran="${esc(a.ecran)}"><strong>${esc(a.titre)}</strong><span>${esc(a.texte)}</span><span class="note-info">${new Date(a.quand).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span></button>`).join('') || '<p class="note-info">Aucune notification pour l\'instant.</p>'}</div>
+    <div class="boutons"><button type="button" class="second" id="r-annuler">Fermer</button></div></div>`;
+  retenir('cloche-vue', Date.now()); majCloche(); d.showModal();
+}
+
 // « Ranger dans » : les groupes en pastilles, un clic suffit.
 const nomsGroupes = (t, actuel) => { const vus = new Map();
   [...(OPTIONS[modele(t.code) + '.' + t.champGroupe] || []), ...(t.groupesEnPremier || []),
     ...[...groupesCrees(t), ...fiches().filter(o => o.tiroir === t.code).map(o => (o.champs?.[t.champGroupe] || '').trim())].filter(Boolean).sort((a, b) => a.localeCompare(b, 'fr')), actuel]
     .filter(Boolean).forEach(n => vus.has(nomGroupe(n)) || vus.set(nomGroupe(n), n));
   return [...vus]; };
-const pastillesGroupes = (t, actuel) => nomsGroupes(t, actuel).map(([n, brut]) => `<button type="button" class="pilule ${actuel && nomGroupe(actuel) === n ? 'on' : ''}" data-dans-groupe="${esc(brut)}">${esc(n)}</button>`).join('') +
-  '<button type="button" class="pilule" data-dans-nouveau>+ Nouveau groupe</button>';
-function rangerDans(t, brut) { $('c-' + t.champGroupe).value = brut; $('pastilles').innerHTML = pastillesGroupes(t, brut); modifie = true; }
+function pastillesGroupes(t, champs) {
+  const actuel = (champs[t.champGroupe] || '').trim(), chemin = cheminDe(t, champs), noeuds = aplatir(arbre(t, fichesDu(t), true));
+  let html = nomsGroupes(t, actuel).map(([n, brut]) => `<button type="button" class="pilule ${actuel && nomGroupe(actuel) === n ? 'on' : ''}" data-dans-groupe="${esc(brut)}">${esc(n)}</button>`).join('') + '<button type="button" class="pilule" data-dans-nouveau="[]">+ Nouveau groupe</button>';
+  if (actuel || chemin.length > 1) chemin.forEach((_, i) => {
+    const dans = chemin.slice(0, i + 1), sous = [...new Set([...(noeuds.find(n => n.chemin.join('/') === dans.join('/'))?.sous.map(n => n.nom) || []), chemin[i + 1]].filter(Boolean))], fin = i === chemin.length - 1;
+    if (sous.length || fin) html += `<div class="pilules sous-pilules">${sous.map(n => `<button type="button" class="pilule ${chemin[i + 1] === n ? 'on' : ''}" data-dans-chemin="${esc(JSON.stringify(chemin[i + 1] === n ? dans : [...dans, n]))}">› ${esc(n)}</button>`).join('')}${fin ? `<button type="button" class="pilule" data-dans-nouveau="${esc(JSON.stringify(dans))}">+ Sous-groupe</button>` : ''}</div>`;
+  });
+  return html;
+}
+// Champs de rangement du formulaire ouvert : le groupe, le sous-groupe du modèle et `_sous`.
+const champsRangement = t => ({ [t.champGroupe]: $('c-' + t.champGroupe).value, ...(t.champSousGroupe ? { [t.champSousGroupe]: $('c-' + t.champSousGroupe).value } : {}), _sous: $('c--sous').value });
+function poserRangement(t, m) {
+  $('c-' + t.champGroupe).value = m[t.champGroupe] || ''; if (t.champSousGroupe) $('c-' + t.champSousGroupe).value = m[t.champSousGroupe] || ''; $('c--sous').value = m._sous || '';
+  $('pastilles').innerHTML = pastillesGroupes(t, m); modifie = true; majApercu();
+}
+const rangerDans = (t, brut) => poserRangement(t, { [t.champGroupe]: brut });      // changer de groupe fait sortir du sous-groupe
 
 // ---------- Envoyer hors de l'appli (mêmes règles que ui/Envoi.kt) ----------
 const LIBELLE_SENSIBLE = /iban|\brib\b|\bbic\b|sécu|identifiant|indice|mot de passe|\bcode\b|matricule/i;
@@ -656,6 +900,7 @@ function majApercu() { if (!$('apercu')) return; const base = nouvelle || els.ge
 function lireFormulaire(base, t) {
   const champs = { ...(base.champs || {}) };
   t.champs.forEach(x => { const brut = $('c-' + x.cle).value.trim(), v = x.type === 'DATE' ? afficheDate(brut) : brut; if (v) champs[x.cle] = v; else delete champs[x.cle]; });
+  if ($('c--sous')) { if ($('c--sous').value) champs._sous = $('c--sous').value; else delete champs._sous; }
   let titre = $('c--titre').value.trim();
   if (!titre && base.tiroir === 'ECHANGE') titre = `${champs.nature || 'Échange'} n° ${champs.numero || 1}${champs.date ? ' · ' + champs.date : ''}`;
   if (!titre && base.tiroir === 'BUDGET') titre = champs.magasin || champs.categorie || 'Sans titre';
@@ -681,7 +926,7 @@ function formulaire(f, t) {
     const g = t.champs.find(x => x.cle === t.champGroupe), essentiels = (t.principaux || t.champs.filter(x => x !== g).slice(0, 4).map(x => x.cle)).map(k => t.champs.find(x => x.cle === k)).filter(Boolean);
     return `<form class="form fiche" id="f-fiche"><h2>${f.titre ? 'Modifier' : 'Nouvelle fiche'} · ${esc(nomEspace(t))}</h2>
     ${boutonLire(t)}
-    ${g ? `<div class="large"><span class="note-info">Nom du groupe (où ranger la fiche)</span><div class="pilules" id="pastilles">${pastillesGroupes(t, (c[g.cle] || '').trim())}</div><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
+    ${g ? `<div class="large"><span class="note-info">Nom du groupe (où ranger la fiche)</span><div class="pilules" id="pastilles">${pastillesGroupes(t, c)}</div><input type="hidden" id="c--sous" value="${esc(c._sous || '')}"><input type="hidden" id="c-${g.cle}" value="${esc(c[g.cle] || '')}"></div>` : ''}
     ${apercu}
     <label class="large">Titre de la fiche (1re ligne)<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'BUDGET' ? 'placeholder="Vide = nom du magasin"' : 'required'}></label>
     ${essentiels.map(champ).join('')}
@@ -778,19 +1023,26 @@ function afficherJournal() {
 function decalerJour(n) { const d = new Date(jour + 'T12:00'); d.setDate(d.getDate() + n); jour = d.toISOString().slice(0, 10); afficherJournal(); }
 
 // ---------- Événements ----------
-function toast(t) { const e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => e.hidden = true, 2500); }
+function toast(t, annulable = false) { const e = $('toast'); e.innerHTML = `<span>${esc(t)}</span>${annulable ? '<button type="button" id="toast-annuler">↩ Annuler</button>' : ''}`; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => e.hidden = true, annulable ? 8000 : 2500); }
 async function copier(t) { try { await navigator.clipboard.writeText(t); toast('Copié'); } catch { toast('Copie impossible'); } }
 function tout() { modifie = false; rubriques(); afficherListe(); afficherDetail(); }
 const peutQuitter = () => !modifie || (confirm('Quitter sans enregistrer ?') && ((modifie = false), true));
 function ouvrir(u) { choisie = u; edition = false; onglet = null; $('appli').classList.add('voir-detail'); afficherListe(); afficherDetail(); }
 
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('menu-flottant').hidden = true;
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.tete[role=button]')) { e.preventDefault(); e.target.click(); }
+});
+document.addEventListener('scroll', () => { $('menu-flottant').hidden = true; }, true);
 document.addEventListener('click', async e => {
+  const mi = e.target.closest('[data-mi]'), flottant = $('menu-flottant'); flottant.hidden = true;
+  if (mi) return flottant.actions[+mi.dataset.mi][1]();
   if (e.target.dataset?.cocher) {      // case « fait » d'une tâche : coche sans ouvrir la fiche
     e.stopPropagation();
     const f = els.get('f:' + e.target.dataset.cocher), champs = { ...(f.champs || {}) };
     if (e.target.checked) champs.fait = frDate(); else delete champs.fait;
-    await sauver([['f:' + f.u, { ...f, champs, modifieLe: Date.now() }]]);
-    toast(champs.fait ? 'Fait ✓' : 'Remis à faire'); rubriques(); return afficherSans();
+    await operation(`« ${f.titre} » : ${champs.fait ? 'fait' : 'remis à faire'}`, () => sauver([['f:' + f.u, { ...f, champs, modifieLe: Date.now() }]]));
+    rubriques(); return afficherSans();
   }
   if (e.target.dataset?.piece !== undefined) {
     const f = els.get('f:' + choisie), l = pieces(f.champs?.pieces), p = l[+e.target.dataset.piece];
@@ -798,27 +1050,36 @@ document.addEventListener('click', async e => {
     await sauver([['f:' + f.u, { ...f, champs: { ...f.champs, pieces: ecrirePieces(l) }, modifieLe: Date.now() }]]);
     return afficherDetail();
   }
-  const b = e.target.closest('button, .ligne, a.retour-parent');
+  const b = e.target.closest('button, .tete[role=button], .ligne, a.retour-parent');
+  const sousBouton = x => { const r = x.getBoundingClientRect(); return [r.left, r.bottom + 2]; };
   if (!b) return;
   if (b.dataset.deplier) { const u = b.dataset.deplier; deplies.has(u) ? deplies.delete(u) : deplies.add(u); afficherSans(); return; }
   if (b.dataset.groupe !== undefined) {
     const m = memoire('replies', {}), l = replies(vue.code), g = b.dataset.groupe;
     m[vue.code] = l.includes(g) ? l.filter(x => x !== g) : [...l, g]; retenir('replies', m); return afficherListe();
   }
-  if (b.dataset.renommer) {
-    return reglerGroupe(b.dataset);
+  if (b.dataset.menuGroupe !== undefined) return menuGroupe(cheminBloc(b), ...sousBouton(b));
+  if (b.dataset.menuFiche) return menuFiche(els.get('f:' + b.dataset.menuFiche), ...sousBouton(b));
+  if (b.dataset.menuFichier) return menuFichier(b.dataset.menuFichier, ...sousBouton(b));
+  if (b.dataset.fichier) return ouvrirFichier(b.dataset.fichier);
+  if (b.dataset.archiver) return demanderArchive(els.get('f:' + b.dataset.archiver));
+  if (b.dataset.sousGroupe !== undefined) return nouveauGroupe(tiroir(vue.code), () => afficherSans(), cheminBloc(b));
+  if (b.dataset.versGroupe) { const d = $('reglage'); d.close(); return d.versGroupe(JSON.parse(b.dataset.versGroupe)); }
+  if (b.dataset.avis !== undefined) {
+    const u = b.dataset.avis, ecran = b.dataset.ecran;
+    if (u && !fiches().some(f => f.u === u)) return toast('Cette fiche a été supprimée.');
+    if (!peutQuitter()) return;
+    $('reglage').close(); edition = false; nouvelle = null; $('cherche').value = '';
+    if (u) { const f = els.get('f:' + u), p = els.get('f:' + f.parent) || f; vue = { type: 'tiroir', code: p.tiroir }; archives = archivee(p); rubriques(); return ouvrir(u); }
+    if (ecran === 'journal' || ecran === 'bilan') { vue = { type: ecran }; choisie = null; return tout(); }
+    return toast('À ouvrir sur le téléphone.');
   }
   if (b.dataset.ajout !== undefined) {   // nouvelle fiche déjà rangée dans ce groupe
     if (!peutQuitter()) return;
-    const t = tiroir(vue.code), [g, ...s] = b.dataset.ajout.split('/'), n = nouvelleFiche(vue.code);
-    if (g === 'Autres') delete n.champs[t.champGroupe]; else n.champs[t.champGroupe] = g;
-    if (t.code === 'BUDGET' && !['Dépense', 'Rentrée', 'Argent de poche'].includes(g)) delete n.champs.date;
-    if (s.length && t.champSousGroupe) n.champs[t.champSousGroupe] = s.join('/');
+    const t = tiroir(vue.code), chemin = cheminBloc(b), n = nouvelleFiche(vue.code);
+    n.champs = avecChemin(t, n.champs, chemin);
+    if (t.code === 'BUDGET' && !['Dépense', 'Rentrée', 'Argent de poche'].includes(chemin[0])) delete n.champs.date;
     nouvelle = n; choisie = null; edition = true; $('appli').classList.add('voir-detail'); $('detail').innerHTML = formulaire(n, t); $('c--titre').focus(); return;
-  }
-  if (b.dataset.envoyer !== undefined) {
-    const t = tiroir(vue.code), [g, ...s] = b.dataset.envoyer.split('/'), sous = s.join('/');
-    return fenetreEnvoi(fiches().filter(f => f.tiroir === t.code && !f.parent && garder(f) && archivee(f) === archives && nomGroupe(f.champs?.[t.champGroupe]) === g && (!sous || nomGroupe(f.champs?.[t.champSousGroupe]) === sous)).sort(tri), sous || g);
   }
   if (b.dataset.restaurer) { await restaurer(els.get('f:' + b.dataset.restaurer)); toast('Fiche restaurée'); return tout(); }
   if (b.dataset.effacer) { const x = els.get('f:' + b.dataset.effacer); return confirmer(`Effacer « ${x.titre || 'Sans titre'} » pour de bon ?`, 'Impossible à récupérer ensuite, photos comprises.', 'Effacer pour de bon', async () => { await effacer([x]); tout(); }); }
@@ -827,7 +1088,9 @@ document.addEventListener('click', async e => {
   if (b.dataset.brouillon) { jour = b.dataset.brouillon; return afficherJournal(); }
   if (b.dataset.moisBudget) { const n = Math.floor(moisVu() / 100) * 12 + moisVu() % 100 - 1 + +b.dataset.moisBudget; moisBudget = Math.floor(n / 12) * 100 + n % 12 + 1; return afficherSans(); }
   if (b.dataset.dansGroupe !== undefined) return rangerDans(tiroir((nouvelle || els.get('f:' + choisie)).tiroir), b.classList.contains('on') ? '' : b.dataset.dansGroupe);
-  if (b.dataset.dansNouveau !== undefined) { const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir); return nouveauGroupe(t, n => { rangerDans(t, n); if (vue.type === 'tiroir') afficherListe(); }); }
+  if (b.dataset.dansChemin) { const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir); return poserRangement(t, avecChemin(t, champsRangement(t), JSON.parse(b.dataset.dansChemin))); }
+  if (b.dataset.dansNouveau !== undefined) { const t = tiroir((nouvelle || els.get('f:' + choisie)).tiroir);
+    return nouveauGroupe(t, c => { poserRangement(t, avecChemin(t, champsRangement(t), c)); if (vue.type === 'tiroir') afficherListe(); }, JSON.parse(b.dataset.dansNouveau)); }
   if (b.dataset.menu) return reglerMenu(b.dataset.menu);
   if (b.dataset.auj !== undefined) { b.closest('.avec-date').querySelector('[data-date]').value = frDate(); modifie = true; return; }
   if (b.dataset.calendrier !== undefined) {
@@ -880,23 +1143,19 @@ document.addEventListener('click', async e => {
     }
     case 'deplacer': {                   // dossier ou tâche : du perso au magasin, ou l'inverse ; ses échanges suivent
       const vers = jumelle(f.tiroir);
-      await sauver([['f:' + f.u, { ...f, tiroir: vers, modifieLe: Date.now() }]]);
+      await operation(`« ${f.titre} » déplacée`, () => sauver([['f:' + f.u, { ...f, tiroir: vers, modifieLe: Date.now() }]]));
       if (vue.code === f.tiroir) vue = { type: 'tiroir', code: vers };
-      toast(duMagasin(vers) ? 'Rangée dans ' + MAGASIN : 'Remise dans le perso'); return tout();
+      return tout();
     }
-    case 'archiver': {
-      const champs = { ...(f.champs || {}) }, oui = !archivee(f);
-      if (oui) champs.archive = frDate(); else delete champs.archive;
-      await sauver([['f:' + f.u, { ...f, champs, modifieLe: Date.now() }]]);
-      toast(oui ? 'Rangée dans Archives' : 'Remise dans En cours'); return tout();
-    }
+    case 'archiver': return demanderArchive(f);
+    case 'annuler-action': { const o = historique.at(-1); return o && confirmer('Annuler la dernière manipulation ?', o.libelle, 'Annuler cette action', annulerDerniere, '', 'Fermer'); }
+    case 'toast-annuler': $('toast').hidden = true; return annulerDerniere();
+    case 'cloche': return afficherCloche();
     case 'tout-copier': {
       const t = tiroir(f.tiroir);
       return copier([f.titre, ...t.champs.filter(x => f.champs?.[x.cle]).map(x => `${x.libelle} : ${valeur(x, f.champs[x.cle])}`), f.contenu?.trim()].filter(Boolean).join('\n'));
     }
-    case 'supprimer': { const n = enfants(f.u).length;
-      return confirmer(`Supprimer « ${f.titre || 'Sans titre'} » ?`, `Elle va à la corbeille${n ? ` avec ses ${n} sous-fiche(s)` : ''} : tu peux la restaurer pendant ${JOURS_CORBEILLE} jours.`, 'Supprimer', async () => {
-        await jeter([f]); choisie = f.parent || null; if (!choisie) $('appli').classList.remove('voir-detail'); tout(); toast('Mise à la corbeille'); }); }
+    case 'supprimer': return demanderSuppression(f);
     case 'vider-corbeille': { const l = dansCorbeille(); return confirmer(`Vider la corbeille (${l.length} fiche${l.length > 1 ? 's' : ''}) ?`, 'Impossible à récupérer ensuite, photos comprises.', 'Effacer pour de bon', async () => { await effacer(l); tout(); }); }
     case 'r-confirmer': { const d = $('reglage'); b.disabled = true; try { await d.confirme(); } finally { d.close(); } return; }
     case 'recap': return copier(recap(f)).then(() => toast('Récapitulatif copié'));
@@ -930,6 +1189,10 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('contextmenu', async e => {
+  const bande = e.target.closest('.groupe[data-chemin] > .bande'), ligne = e.target.closest('.ligne[data-u]'), fichier = e.target.closest('.vignette');
+  if (bande) { e.preventDefault(); return menuGroupe(cheminBloc(bande), e.clientX, e.clientY); }
+  if (fichier) { e.preventDefault(); return menuFichier(fichier.querySelector('[data-fichier]').dataset.fichier, e.clientX, e.clientY); }
+  if (ligne && !recue(els.get('f:' + ligne.dataset.u))) { e.preventDefault(); return menuFiche(els.get('f:' + ligne.dataset.u), e.clientX, e.clientY); }
   const b = e.target.closest('[data-mot]');
   if (!b) return;
   e.preventDefault();
@@ -953,7 +1216,7 @@ document.addEventListener('submit', async e => {
   const t = tiroir(base.tiroir), o = { ...lireFormulaire(base, t), modifieLe: Date.now() }, champs = o.champs;
   const teinte = teinteLue(e.target); if (teinte) champs.teinte = teinte; else delete champs.teinte;
   if (modele(base.tiroir) === 'DOSSIER' && !champs.pieces && PIECES[champs.type]) champs.pieces = ecrirePieces(PIECES[champs.type].map(nom => ({ nom, ok: false, date: '' })));
-  await sauver([['f:' + o.u, o]]);
+  await operation(`Modification de « ${o.titre} »`, () => sauver([['f:' + o.u, o]]), true);
   if (concerne(o)) await relierContrats();
   choisie = o.u; nouvelle = null; edition = false; if (o.tiroir === vue.code) archives = archivee(o) && modele(o.tiroir) !== 'TACHE'; tout(); toast('Enregistré');
 });
@@ -968,6 +1231,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'relier' && e.target.value) return relier(els.get('f:' + choisie), e.target.value);
   if (e.target.id === 'import' && e.target.files[0]) return importerFichier(e.target.files[0]);
   if (e.target.id === 'doc' && e.target.files[0]) return lireDocument(e.target.files[0]);
+  if (e.target.id === 'ajout-fichiers' && e.target.files.length) return ajouterFichiers([...e.target.files]);
   if (e.target.id === 'photo' && e.target.files[0]) return changerPhoto(e.target.files[0]);
   if (e.target.id === 'j-date' && e.target.value) {
     if (!peutQuitter()) { e.target.value = jour; return; }

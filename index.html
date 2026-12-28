@@ -6,7 +6,7 @@
 <title>Appli Rappel</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📌</text></svg>">
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=30">
 </head>
 <body>
 <div id="verrou" class="verrou">
@@ -26,6 +26,8 @@
     <h1>Appli Rappel</h1>
     <input id="cherche" type="search" placeholder="Chercher : passeport, ciseaux, IBAN…">
     <span id="etat" class="etat"></span>
+    <button id="annuler-action" class="icone" title="Annuler la dernière manipulation" aria-label="Annuler la dernière manipulation" hidden>↩</button>
+    <button id="cloche" class="icone" title="Notifications" aria-label="Notifications">🔔</button>
     <button data-code="REGLAGES" class="second">⚙️ Réglages</button>
     <button id="actualiser" class="icone" title="Actualiser" aria-label="Actualiser">⟳</button>
     <button id="fermer" class="icone" title="Verrouiller" aria-label="Verrouiller">🔒</button>
@@ -35,7 +37,8 @@
   <section id="detail"></section>
 </div>
 <dialog id="reglage"></dialog>
+<div id="menu-flottant" role="menu" hidden></div>
 <div id="toast" class="toast" hidden></div>
-<script type="module" src="app.js?v=29"></script>
+<script type="module" src="app.js?v=30"></script>
 </body>
 </html>

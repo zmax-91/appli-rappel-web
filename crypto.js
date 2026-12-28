@@ -2,6 +2,7 @@
 // sel « appli-rappel-v1 », 64 octets = clé AES-256-GCM + clé HMAC-SHA256.
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const b64Octets = b => { let t = ''; for (let i = 0; i < b.length; i += 32768) t += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(t); };
 const deb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 
@@ -27,6 +28,11 @@ async function clesDepuisOctets(ch, sig) {
       const d = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, enc.encode(t));
       return { d: b64(d), iv: b64(iv) };
     },
+    chiffrerOctets: async o => {           // photos et PDF
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      return { d: b64Octets(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, o))), iv: b64(iv) };
+    },
+    dechiffrerOctets: async (d, iv) => new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deb64(iv) }, aes, deb64(d))),
     dechiffrer: async (d, iv) => dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deb64(iv) }, aes, deb64(d))),
   };
   c.coffre = (await c.hmac('coffre')).slice(0, 40);
