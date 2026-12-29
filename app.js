@@ -1,11 +1,11 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=30';
-import { importer, sauvegarde } from './echange.js?v=30';
-import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=30';
-import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=30';
-import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=30';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=31';
+import { importer, sauvegarde } from './echange.js?v=31';
+import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=31';
+import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=31';
+import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=31';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1015,7 +1015,7 @@ function afficherJournal() {
     <p class="note-info" id="j-brouillon" ${brouillons?.[jour] === undefined ? 'hidden' : ''}>📝 <strong>Brouillon</strong> : gardé sur ce PC, pas encore enregistré. <button class="lien" id="j-effacer">Effacer</button></p>
     <textarea id="j-note" placeholder="Note du jour">${esc(brouillons?.[jour] ?? j.note)}</textarea>
     <div class="boutons"><button id="j-enregistrer">Enregistrer la journée</button></div>
-    <p class="note-info">L'événement Google Agenda est créé par le téléphone à la prochaine synchro, quand tu valides la journée.</p>
+    <p class="note-info">Quand tu valides la journée, le téléphone la met dans Google Agenda à sa prochaine synchro (30 minutes environ, ou en ouvrant l'appli). Ce que tu changes dans l'agenda revient ici de la même façon.</p>
     ${Object.keys(brouillons || {}).some(d => d !== jour) ? `<div class="note-info">Brouillons à terminer</div><div class="pilules">${Object.keys(brouillons).filter(d => d !== jour).sort().reverse().map(d => `<button class="pilule" data-brouillon="${esc(d)}">📝 ${esc(d.split('-').reverse().join('/'))}</button>`).join('')}</div>` : ''}`;
   $('detail').innerHTML = '';
 }
