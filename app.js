@@ -1,11 +1,12 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=31';
-import { importer, sauvegarde } from './echange.js?v=31';
-import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=31';
-import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=31';
-import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=31';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=32';
+import { importer, sauvegarde } from './echange.js?v=32';
+import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=32';
+import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=32';
+import { dessinerPage } from './page.js?v=32';
+import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=32';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -277,7 +278,7 @@ function resume(f, t) {
     .slice(0, 3).map(x => valeur(x, c[x.cle]));
   if (t.code === 'ENFANT') return [afficheDate(c.naissance), nbNotes(f)].filter(Boolean).join(' · ');
   const premiere = (f.contenu || '').split('\n').find(l => l.trim() && !l.includes('|'));
-  if (premiere) parts.push(premiere.trim());
+  if (premiere) parts.push(premiere.trim()); else if (c._page) parts.push('✍️ Page manuscrite');
   return parts.join(' · ');
 }
 
@@ -378,12 +379,20 @@ function bilanBudget(l) {
     ${detailBudget ? Object.entries(par).sort((a, b) => b[1] - a[1]).map(([k, n]) => ligne(k + (plafond[k] ? ` (plafond ${euros(plafond[k])}${n > plafond[k] ? ', dépassé' : ''})` : ''), n, plafond[k] && n > plafond[k])).join('') : ''}</section>`;
 }
 
+// Page blanche écrite sur le téléphone (page.js) : la toile se remplit une fois affichée, par l'observateur plus bas.
+const pageHtml = f => `<canvas class="page" data-page="${esc(f.u)}" role="img" aria-label="${esc('Page : ' + (f.contenu?.trim() || f.titre))}"></canvas>`;
+new MutationObserver(() => document.querySelectorAll('canvas[data-page]:not([data-vue])').forEach(async e => {
+  e.dataset.vue = '1';
+  try { await dessinerPage(e, els.get('f:' + e.dataset.page).champs._page); }
+  catch { e.outerHTML = '<p class="note-info">Cette page n\'a pas pu être affichée : mets ton navigateur à jour, ou ouvre-la sur le téléphone.</p>'; }
+})).observe(document.body, { childList: true, subtree: true });
+
 function details(f, t) {
   const c = f.champs || {};
   return `<div class="details">${t.champs.filter(x => c[x.cle] && x.cle !== t.champGroupe && x.cle !== t.champSousGroupe).map(x =>
     `<div class="champ"><span class="l">${esc(x.libelle.split(' (')[0])}</span><span class="v">${esc(valeur(x, c[x.cle]))}</span>
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('')}
-    ${f.contenu?.trim() ? contenuHtml(f.contenu) : ''}${f.photos?.length ? `<p class="note-info">📷 ${f.photos.length} photo(s) ou fichier(s)</p>` : ''}<button class="lien" data-u="${esc(f.u)}">Ouvrir la fiche ›</button></div>`;
+    ${c._page ? pageHtml(f) : f.contenu?.trim() ? contenuHtml(f.contenu) : ''}${f.photos?.length ? `<p class="note-info">📷 ${f.photos.length} photo(s) ou fichier(s)</p>` : ''}<button class="lien" data-u="${esc(f.u)}">Ouvrir la fiche ›</button></div>`;
 }
 
 // Une fiche = une carte blanche : flèche à gauche pour déplier, titre en gras, une ligne utile, Copier à droite.
@@ -432,7 +441,7 @@ function afficherListe() {
     return;
   }
   if (q) {
-    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== 'teinte' && k !== 'contrat' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
+    const texte = f => (f.titre + ' ' + f.contenu + ' ' + Object.entries(f.champs || {}).filter(([k]) => k !== 'avatar' && k !== '_page' && k !== 'teinte' && k !== 'contrat' && !k.startsWith('evt') && k !== '_auteur').map(([, v]) => v).join(' ')).toLowerCase();
     const r = fiches().filter(f => texte(f).includes(q)).sort(tri).slice(0, 200);
     $('liste').innerHTML = `<div class="titre-liste"><h2>${r.length} résultat${r.length > 1 ? 's' : ''}</h2></div>` +
       (r.map(f => { const t = tiroir(f.tiroir); return ligneHtml(f, t, t.icone + ' ' + nomEspace(t) + (archivee(f) ? ' · archivée' : '')); }).join('') || '<p class="vide">Rien trouvé.</p>');
@@ -563,7 +572,7 @@ function afficherDetail() {
   const c = f.champs || {};
   const notes = t.libelleContenu === 'Notes' ? 'Notes & photos' : t.libelleContenu;
   const ongs = [...new Set(t.champs.filter(x => c[x.cle]).map(x => x.onglet))];
-  if (f.contenu?.trim() && !ongs.includes(notes)) ongs.push(notes);
+  if ((f.contenu?.trim() || c._page) && !ongs.includes(notes)) ongs.push(notes);
   if (!ongs.includes(onglet)) onglet = ongs[0];
   const filles = meta().tiroirs.filter(x => x.enfantDe === modele(t.code));
   const parent = f.parent && els.get('f:' + f.parent);
@@ -584,7 +593,8 @@ function afficherDetail() {
   html += t.champs.filter(x => c[x.cle] && x.onglet === onglet && !(modele(t.code) === 'DOSSIER' && x.cle === 'pieces')).map(x =>
     `<div class="champ"><span class="l">${esc(x.libelle)}</span><span class="v">${esc(valeur(x, c[x.cle]))}</span>
      <button class="copie" data-copie="${esc(valeur(x, c[x.cle]))}" title="Copier" aria-label="Copier ${esc(x.libelle)}">⧉</button></div>`).join('');
-  if (onglet === notes && f.contenu?.trim()) html += contenuHtml(f.contenu);
+  if (onglet === notes && c._page) html += `${pageHtml(f)}<p class="note-info">On écrit sur cette page depuis le téléphone. Ici : <button class="lien" id="page-image">Télécharger l'image</button>${f.contenu?.trim() ? ` <button class="lien" data-copie="${esc(f.contenu)}">Copier le texte</button>` : ''}</p>`;
+  else if (onglet === notes && f.contenu?.trim()) html += contenuHtml(f.contenu);
   if (onglet === ongs[0]) html += liensHtml(f);
   html += fichiersHtml(f);
   for (const te of filles) {
@@ -930,7 +940,7 @@ function formulaire(f, t) {
     ${apercu}
     <label class="large">Titre de la fiche (1re ligne)<input id="c--titre" value="${esc(f.titre)}" ${t.code === 'BUDGET' ? 'placeholder="Vide = nom du magasin"' : 'required'}></label>
     ${essentiels.map(champ).join('')}
-    <label class="large">${t.code === 'NOTE' ? 'Ma note' : esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>
+    <label class="large" ${c._page ? 'hidden' : ''}>${t.code === 'NOTE' ? 'Ma note' : esc(t.libelleContenu)}<textarea id="c--contenu">${esc(f.contenu)}</textarea></label>${c._page ? '<p class="note-info large">Le texte et le dessin de la page se modifient sur le téléphone.</p>' : ''}
     <details class="large options" ${f.titre ? 'open' : ''}><summary>Plus d'options</summary><div class="form">
       ${t.champs.filter(x => x !== g && !essentiels.includes(x)).map(champ).join('')}
       <div class="large"><span class="note-info">Couleur de la fiche</span>${palette(c.teinte)}</div>
@@ -1151,6 +1161,7 @@ document.addEventListener('click', async e => {
     case 'annuler-action': { const o = historique.at(-1); return o && confirmer('Annuler la dernière manipulation ?', o.libelle, 'Annuler cette action', annulerDerniere, '', 'Fermer'); }
     case 'toast-annuler': $('toast').hidden = true; return annulerDerniere();
     case 'cloche': return afficherCloche();
+    case 'page-image': { const l = document.createElement('a'); l.href = document.querySelector('#detail canvas[data-page]').toDataURL('image/png'); l.download = (f.titre || 'page').replace(/[\\/:*?"<>|]+/g, '-') + '.png'; l.click(); return; }
     case 'tout-copier': {
       const t = tiroir(f.tiroir);
       return copier([f.titre, ...t.champs.filter(x => f.champs?.[x.cle]).map(x => `${x.libelle} : ${valeur(x, f.champs[x.cle])}`), f.contenu?.trim()].filter(Boolean).join('\n'));

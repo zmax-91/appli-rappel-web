@@ -1,6 +1,6 @@
 // Lien entre le Budget et « Abonnement & Échéances » : mêmes règles que data/Contrats.kt, modifier les deux.
 // La ligne du Budget garde l'identifiant de sa fiche contrat (champ « contrat ») ; le montant reste dans le Budget.
-import { uidImport } from './echange.js?v=31';
+import { uidImport } from './echange.js?v=32';
 
 export const AUCUN = '-';        // lien retiré à la main : on n'en refait pas un tout seul
 /** Catégories liées à un organisme : la fiche se crée toute seule. Pour les autres, un bouton. */
