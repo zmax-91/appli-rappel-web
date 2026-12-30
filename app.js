@@ -1,12 +1,12 @@
 // Appli Rappel, version PC. Lit et écrit les mêmes données que le téléphone, chiffrées de bout en bout.
 // Le serveur (Firestore) ne reçoit que du texte chiffré : la phrase secrète ne quitte jamais ce navigateur.
 import { PROJET, CLE_API, API } from './config.js';
-import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=32';
-import { importer, sauvegarde } from './echange.js?v=32';
-import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=32';
-import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=32';
-import { dessinerPage } from './page.js?v=32';
-import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=32';
+import { lireFichier, placer, date as dateLue, montants } from './lecture.js?v=33';
+import { importer, sauvegarde } from './echange.js?v=33';
+import { AUCUN, completer, concerne, contratDe, contrats, lignesDe, neuve, plan, uidContrat } from './contrats.js?v=33';
+import { clesDepuisPhrase, clesDepuisTexte, clesEnTexte } from './crypto.js?v=33';
+import { dessinerPage } from './page.js?v=33';
+import { adresse, envoyer as envoyerFichier, estPdf, nomLisible } from './photos.js?v=33';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

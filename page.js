@@ -1,6 +1,6 @@
 // Page blanche (dessin, texte, tableaux) faite sur le téléphone : lue et montrée ici, sans y écrire.
 // Même format que data/Page.kt et mêmes mesures que ui/PageDessin.kt : modifier les deux.
-const LARGEUR = 1000, PAS = 60, PREMIERE = 100, TAILLE = 36, TAILLE_CASE = 32, PAS_CASE = 44, MARGE = 10, FINESSE = 4;
+const LARGEUR = 1000, PAS = 60, PREMIERE = 100, TAILLE = 36, INTERLIGNE = 1.375, FINESSE = 4, TITRE = '#CFE2FB';
 const POLICE = 'Roboto, "Segoe UI", Arial, sans-serif';
 
 async function decoder(code) {
@@ -25,6 +25,68 @@ function lignes(c, texte, largeur) {
   return l;
 }
 
+// ---------- Tableaux : mêmes règles que data/Tableau.kt ----------
+const nombre = t => { const n = (t || '').replace(/[\s\u00A0\u202F€]/g, '').replace(',', '.'); return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(n) ? parseFloat(n) : null; };
+const ecrire = (n, format) => format === 'euros' ? n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '\u00A0€' : n.toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+const date = t => { const m = /^(\d{1,2})[/.\- ](\d{1,2})[/.\- ](\d{4}|\d{2})$/.exec(t.trim()); return m && `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3].length === 2 ? '20' + m[3] : m[3]}`; };
+
+function preparer(c, t) {
+  const n = t.r[0].length, lc = t.lc?.length === n ? t.lc : Array(n).fill(t.l / n), fus = t.fu || [], styles = {};
+  (t.s || []).forEach(s => { styles[s.a + ',' + s.b] = s; });
+  const fusion = (i, j) => fus.find(([a, b, rs, cs]) => i >= a && i < a + rs && j >= b && j < b + cs);
+  const couverte = (i, j) => { const f = fusion(i, j); return !!f && (f[0] !== i || f[1] !== j); };
+  const st = (i, j) => styles[i + ',' + j] || {};
+  const affiche = (i, j) => {
+    const s = st(i, j), v = t.r[i][j];
+    if (s.k) {
+      const l = []; for (let a = t.ti ? 1 : 0; a < i; a++) if (!couverte(a, j) && !st(a, j).k) { const x = nombre(t.r[a][j]); if (x !== null) l.push(x); }
+      if (!l.length) return '';
+      const total = l.reduce((a, b) => a + b, 0); return ecrire(s.k === 'total' ? total : total / l.length, s.m);
+    }
+    if (s.m === 'date') return date(v) || v;
+    return s.m && nombre(v) !== null ? ecrire(nombre(v), s.m) : v;
+  };
+  const cases = [], somme = l => l.reduce((a, b) => a + b, 0);
+  const h = t.r.map((_, i) => Math.max(t.hl?.[i] || 0, 24));
+  t.r.forEach((r, i) => r.forEach((_, j) => {
+    if (couverte(i, j)) return;
+    const f = fusion(i, j) || [i, j, 1, 1], s = st(i, j), large = somme(lc.slice(j, j + f[3])), marge = Math.min(10, large * 0.1);
+    const taille = t.un ? Math.min(s.t || 32, Math.max(10, Math.trunc(large * 0.72))) : s.t || 32, titre = t.ti && i === 0;
+    const police = `${s.i ? 'italic ' : ''}${s.g || titre ? 'bold ' : ''}${taille}px ${POLICE}`; c.font = police;
+    const texte = affiche(i, j), l = lignes(c, texte, large - 2 * marge), besoin = l.length * taille * INTERLIGNE + 2 * marge;
+    if (f[2] === 1) h[i] = Math.max(h[i], besoin);
+    cases.push({ i, j, rs: f[2], s, large, marge, taille, police, l, besoin, fins: finsParagraphes(l, texte), fond: s.f || (titre ? TITRE : '') });
+  }));
+  cases.filter(x => x.rs > 1).forEach(x => { const m = x.besoin - somme(h.slice(x.i, x.i + x.rs)); if (m > 0) h[x.i + x.rs - 1] += m; });
+  cases.forEach(x => { x.x = t.x + somme(lc.slice(0, x.j)); x.y = t.y + somme(h.slice(0, x.i)); x.haut = somme(h.slice(x.i, x.i + x.rs)); });
+  return { y: t.y, haut: somme(h), cases };
+}
+
+// Une ligne justifiée ne s'étire pas si elle termine un paragraphe.
+function finsParagraphes(l, texte) {
+  const fins = new Set(); let n = 0;
+  for (const p of texte.split('\n')) { let reste = p.length; do { reste -= l[n].length; n++; } while (reste > 0 && n < l.length); fins.add(n - 1); }
+  return fins;
+}
+
+function dessinerCase(c, x) {
+  if (x.fond) { c.fillStyle = x.fond; c.fillRect(x.x, x.y, x.large, x.haut); }
+  c.strokeStyle = '#8FB0D3'; c.lineWidth = 2; c.strokeRect(x.x, x.y, x.large, x.haut);
+  c.font = x.police; c.fillStyle = x.s.c || '#0B1118';
+  const pas = x.taille * INTERLIGNE, reste = x.haut - x.besoin, dispo = x.large - 2 * x.marge, h = x.s.h || 'g';
+  const y0 = x.y + x.marge + (x.s.v === 'm' ? reste / 2 : x.s.v === 'b' ? reste : 0);
+  x.l.forEach((brut, n) => {
+    const l = brut.trimEnd(), y = y0 + (n + 0.5) * pas + 2, w = c.measureText(l).width;
+    let g = x.x + x.marge + (h === 'c' ? (dispo - w) / 2 : h === 'd' ? dispo - w : 0), large = w;
+    const mots = l.split(' ');
+    if (h === 'j' && mots.length > 1 && !x.fins.has(n)) {
+      const vide = (dispo - mots.reduce((a, m) => a + c.measureText(m).width, 0)) / (mots.length - 1); let p = g;
+      mots.forEach(m => { c.fillText(m, p, y); p += c.measureText(m).width + vide; }); large = dispo;
+    } else c.fillText(l, g, y);
+    if (x.s.u && l) c.fillRect(g, y + x.taille * 0.42, large, Math.max(1.5, x.taille / 16));
+  });
+}
+
 /** Dessine la page dans [toile]. */
 export async function dessinerPage(toile, code) {
   const p = await decoder(code), c = toile.getContext('2d');
@@ -35,13 +97,9 @@ export async function dessinerPage(toile, code) {
   }).filter(t => t.pts.length);
   c.font = `${TAILLE}px ${POLICE}`;
   const textes = (p.textes || []).map(t => ({ ...t, l: lignes(c, t.t, t.l) }));
-  c.font = `${TAILLE_CASE}px ${POLICE}`;
-  const tableaux = (p.tableaux || []).filter(t => t.r[0]?.length).map(t => {
-    const lc = t.l / t.r[0].length, r = t.r.map(x => x.map(v => lignes(c, v, lc - 2 * MARGE)));
-    return { ...t, lc, r, h: r.map(x => Math.max(...x.map(v => v.length)) * PAS_CASE + 2 * MARGE) };
-  });
+  const tableaux = (p.tableaux || []).filter(t => t.r[0]?.length).map(t => preparer(c, t));
   const bas = traits.reduce((m, t) => t.pts.reduce((a, q) => Math.max(a, q[1]), m), 0);
-  const h = Math.max(400, bas + 60, ...textes.map(t => t.y + t.l.length * PAS + 60), ...tableaux.map(t => t.y + t.h.reduce((a, b) => a + b, 0) + 60));
+  const h = Math.max(400, bas + 60, ...textes.map(t => t.y + t.l.length * PAS + 60), ...tableaux.map(t => t.y + t.haut + 60));
   const k = Math.min(1.6, 16000 / h);
   toile.width = LARGEUR * k; toile.height = h * k; c.scale(k, k);
   c.fillStyle = p.papier || '#fff'; c.fillRect(0, 0, LARGEUR, h);
@@ -60,10 +118,6 @@ export async function dessinerPage(toile, code) {
   c.textBaseline = 'middle';
   c.font = `${TAILLE}px ${POLICE}`;
   textes.forEach(t => { c.fillStyle = t.c; t.l.forEach((l, i) => c.fillText(l, t.x, t.y + (i + 0.5) * PAS + 2)); });
-  c.font = `${TAILLE_CASE}px ${POLICE}`; c.fillStyle = '#0B1118';
-  tableaux.forEach(t => { let y = t.y; t.r.forEach((r, i) => { r.forEach((v, j) => {
-    c.strokeStyle = '#8FB0D3'; c.lineWidth = 2; c.strokeRect(t.x + j * t.lc, y, t.lc, t.h[i]);
-    v.forEach((l, n) => c.fillText(l, t.x + j * t.lc + MARGE, y + MARGE + (n + 0.5) * PAS_CASE + 2));
-  }); y += t.h[i]; }); });
+  tableaux.forEach(t => t.cases.forEach(x => dessinerCase(c, x)));
   traits.filter(t => !t.s).forEach(tracer);
 }
